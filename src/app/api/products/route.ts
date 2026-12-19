@@ -1,0 +1,48 @@
+import { requireRole } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { errorResponse, productInput } from "@/lib/validation";
+
+export async function GET(request: Request) {
+  const authorization = await requireRole(["ADMIN", "CASHIER"]);
+  if (authorization.error) return authorization.error;
+  const { searchParams } = new URL(request.url);
+  const search = searchParams.get("search")?.trim();
+  const category = searchParams.get("category")?.trim();
+  const products = await prisma.product.findMany({
+    where: {
+      isActive: true,
+      ...(search ? { name: { contains: search } } : {}),
+      ...(category ? { category: { name: category } } : {}),
+    },
+    include: { category: true },
+    orderBy: { name: "asc" },
+  });
+  return Response.json({ products });
+}
+
+export async function POST(request: Request) {
+  const authorization = await requireRole(["ADMIN"]);
+  if (authorization.error) return authorization.error;
+  try {
+    const input = productInput.parse(await request.json());
+    const product = await prisma.$transaction(async (transaction) => {
+      const category = await transaction.category.upsert({ where: { name: input.category }, create: { name: input.category }, update: {} });
+      return transaction.product.create({
+        data: {
+          sku: input.sku,
+          name: input.name,
+          description: input.description,
+          image: input.image,
+          price: input.price,
+          costPrice: input.costPrice,
+          stock: input.stock,
+          categoryId: category.id,
+        },
+        include: { category: true },
+      });
+    });
+    return Response.json({ product }, { status: 201 });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
