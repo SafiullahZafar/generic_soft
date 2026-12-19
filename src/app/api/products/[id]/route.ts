@@ -5,7 +5,7 @@ import { errorResponse, productInput } from "@/lib/validation";
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"]);
   if (authorization.error) return authorization.error;
   try {
     const { id } = await context.params;
@@ -18,7 +18,7 @@ export async function PATCH(request: Request, context: RouteContext) {
         where: { id: productId },
         data: {
           sku: input.sku, name: input.name, description: input.description, image: input.image,
-          price: input.price, costPrice: input.costPrice, stock: input.stock, categoryId: category.id,
+          price: input.price, costPrice: input.costPrice, reorderLevel: input.reorderLevel, categoryId: category.id,
         },
         include: { category: true },
       });
@@ -30,7 +30,7 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(_request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"]);
   if (authorization.error) return authorization.error;
   try {
     const { id } = await context.params;

@@ -21,7 +21,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const authorization = await requireRole(["ADMIN"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"]);
   if (authorization.error) return authorization.error;
   try {
     const input = productInput.parse(await request.json());
@@ -36,6 +36,7 @@ export async function POST(request: Request) {
           price: input.price,
           costPrice: input.costPrice,
           stock: input.stock,
+          reorderLevel: input.reorderLevel,
           categoryId: category.id,
         },
         include: { category: true },

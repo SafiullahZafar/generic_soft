@@ -12,7 +12,9 @@ function secretKey() {
   return new TextEncoder().encode(secret);
 }
 
-export async function createSession(user: { id: string; role: "ADMIN" | "CASHIER" }) {
+export type AppRole = "ADMIN" | "MANAGER" | "CASHIER";
+
+export async function createSession(user: { id: string; role: AppRole }) {
   const token = await new SignJWT({ role: user.role })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(user.id)
@@ -40,7 +42,7 @@ export async function getSession() {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, secretKey());
-    if (typeof payload.sub !== "string" || (payload.role !== "ADMIN" && payload.role !== "CASHIER")) return null;
+    if (typeof payload.sub !== "string" || (payload.role !== "ADMIN" && payload.role !== "MANAGER" && payload.role !== "CASHIER")) return null;
     return { userId: payload.sub, role: payload.role };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("AUTH_SECRET")) throw error;
@@ -48,10 +50,10 @@ export async function getSession() {
   }
 }
 
-export async function requireRole(roles: Array<"ADMIN" | "CASHIER">) {
+export async function requireRole(roles: AppRole[]) {
   const session = await getSession();
   if (!session) return { error: Response.json({ error: "Authentication required." }, { status: 401 }) };
-  if (session.role !== "ADMIN" && session.role !== "CASHIER") {
+  if (session.role !== "ADMIN" && session.role !== "MANAGER" && session.role !== "CASHIER") {
     return { error: Response.json({ error: "You do not have permission to do that." }, { status: 403 }) };
   }
   if (!roles.includes(session.role)) return { error: Response.json({ error: "You do not have permission to do that." }, { status: 403 }) };

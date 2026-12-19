@@ -39,7 +39,9 @@ export async function POST(request: Request) {
       }
       if (input.discount > subtotal) throw new Error("Discount cannot exceed the sale subtotal.");
       const taxableAmount = subtotal - input.discount;
-      const tax = Math.round(taxableAmount * 0.08 * 100) / 100;
+      const settings = await transaction.storeSettings.findUnique({ where: { id: 1 }, select: { taxRate: true } });
+      const taxRate = Number(settings?.taxRate ?? 8) / 100;
+      const tax = Math.round(taxableAmount * taxRate * 100) / 100;
       const total = taxableAmount + tax;
 
       for (const item of input.items) {
@@ -48,6 +50,16 @@ export async function POST(request: Request) {
           data: { stock: { decrement: item.quantity } },
         });
         if (update.count !== 1) throw new Error("Inventory changed during checkout. Please review the cart and try again.");
+        await transaction.stockMovement.create({
+          data: {
+            productId: item.productId,
+            userId: authorization.session.userId,
+            type: "SALE",
+            quantity: -item.quantity,
+            reason: "Sale",
+            note: "POS checkout",
+          },
+        });
       }
 
       return transaction.order.create({
@@ -62,7 +74,7 @@ export async function POST(request: Request) {
           items: {
             create: input.items.map((item) => {
               const product = productMap.get(item.productId)!;
-              return { productId: product.id, productName: product.name, quantity: item.quantity, unitPrice: product.price };
+              return { productId: product.id, productName: product.name, quantity: item.quantity, unitPrice: product.price, costPrice: product.costPrice };
             }),
           },
         },

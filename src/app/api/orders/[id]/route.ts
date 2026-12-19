@@ -5,7 +5,7 @@ import { errorResponse } from "@/lib/validation";
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function POST(_request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"]);
   if (authorization.error) return authorization.error;
   try {
     const { id } = await context.params;
@@ -17,6 +17,16 @@ export async function POST(_request: Request, context: RouteContext) {
       if (updated.count !== 1) throw new Error("Order status changed. Refresh and try again.");
       for (const item of existing.items) {
         await transaction.product.update({ where: { id: item.productId }, data: { stock: { increment: item.quantity } } });
+        await transaction.stockMovement.create({
+          data: {
+            productId: item.productId,
+            userId: authorization.session.userId,
+            type: "REFUND",
+            quantity: item.quantity,
+            reason: "Refund",
+            note: `Refund for ${existing.orderNumber}`,
+          },
+        });
       }
       return transaction.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
     }, { isolationLevel: "Serializable" });
@@ -40,6 +50,16 @@ export async function DELETE(_request: Request, context: RouteContext) {
       if (existing.status === "COMPLETED") {
         for (const item of existing.items) {
           await transaction.product.update({ where: { id: item.productId }, data: { stock: { increment: item.quantity } } });
+          await transaction.stockMovement.create({
+            data: {
+              productId: item.productId,
+              userId: authorization.session.userId,
+              type: "REFUND",
+              quantity: item.quantity,
+              reason: "Order deleted",
+              note: `Deleted order ${existing.orderNumber}`,
+            },
+          });
         }
       }
       await transaction.order.delete({ where: { id } });

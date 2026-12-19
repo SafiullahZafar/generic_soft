@@ -1,0 +1,25 @@
+import { requireRole } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { errorResponse } from "@/lib/validation";
+
+export async function GET() {
+  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  if (authorization.error) return authorization.error;
+  try {
+    const [products, movements] = await Promise.all([
+      prisma.product.findMany({
+        where: { isActive: true },
+        include: { category: true },
+        orderBy: { name: "asc" },
+      }),
+      prisma.stockMovement.findMany({
+        take: 100,
+        orderBy: { createdAt: "desc" },
+        include: { product: { select: { id: true, name: true, sku: true } }, user: { select: { name: true } } },
+      }),
+    ]);
+    return Response.json({ products, movements });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}

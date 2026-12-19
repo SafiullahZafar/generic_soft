@@ -1,4 +1,4 @@
-import { PrismaClient, PaymentMethod } from "@prisma/client";
+import { ExpensePaymentMethod, PaymentMethod, PrismaClient, PurchaseStatus } from "@prisma/client";
 import { hash } from "bcryptjs";
 
 const prisma = new PrismaClient();
@@ -14,8 +14,17 @@ const products = [
   { sku: "NS-WELL-002", name: "Essential oil blend", category: "Wellness", price: 24, costPrice: 9, stock: 0, image: "🌿" },
 ];
 
+const suppliers = [
+  { name: "Meadow & Stone Supply", phone: "+1 415 555 0134", email: "hello@meadowstone.example", address: "San Francisco, CA" },
+  { name: "Common Thread Wholesale", phone: "+1 415 555 0181", email: "orders@commonthread.example", address: "Oakland, CA" },
+  { name: "Juniper Paper Co.", phone: "+1 415 555 0162", email: "trade@juniperpaper.example", address: "Berkeley, CA" },
+];
+
+const expenseCategoryNames = ["Rent", "Salaries", "Electricity", "Internet", "Transport", "Maintenance", "Other"];
+
 async function main() {
   const adminPassword = process.env.SEED_ADMIN_PASSWORD ?? "NorthstarAdmin!2026";
+  const managerPassword = process.env.SEED_MANAGER_PASSWORD ?? "NorthstarManager!2026";
   const cashierPassword = process.env.SEED_CASHIER_PASSWORD ?? "NorthstarCashier!2026";
   const categories = Array.from(new Set(products.map((product) => product.category)));
   for (const name of categories) {
@@ -52,11 +61,131 @@ async function main() {
     create: { name: "Jamie Davis", email: "admin@northstar.local", passwordHash: await hash(adminPassword, 12), role: "ADMIN" },
     update: { passwordHash: await hash(adminPassword, 12) },
   });
+  const manager = await prisma.user.upsert({
+    where: { email: "manager@northstar.local" },
+    create: { name: "Morgan Lee", email: "manager@northstar.local", passwordHash: await hash(managerPassword, 12), role: "MANAGER" },
+    update: { passwordHash: await hash(managerPassword, 12), role: "MANAGER" },
+  });
   await prisma.user.upsert({
     where: { email: "cashier@northstar.local" },
     create: { name: "Alex Morgan", email: "cashier@northstar.local", passwordHash: await hash(cashierPassword, 12), role: "CASHIER" },
     update: { passwordHash: await hash(cashierPassword, 12) },
   });
+
+  for (const name of expenseCategoryNames) {
+    await prisma.expenseCategory.upsert({
+      where: { name },
+      create: { name, isSystem: true },
+      update: { isSystem: true },
+    });
+  }
+  await prisma.storeSettings.upsert({
+    where: { id: 1 },
+    create: { id: 1, businessName: "Northstar Goods", address: "18 Valencia Street, San Francisco, CA", phone: "+1 415 555 0140", currency: "USD", taxRate: 8 },
+    update: {},
+  });
+
+  const seededSuppliers = await Promise.all(suppliers.map((supplier) => prisma.supplier.upsert({
+    where: { email: supplier.email },
+    create: supplier,
+    update: { name: supplier.name, phone: supplier.phone, address: supplier.address, isActive: true },
+  })));
+
+  if (await prisma.purchase.count() === 0) {
+    const catalog = await prisma.product.findMany();
+    const bySku = new Map(catalog.map((product) => [product.sku, product]));
+    const purchaseSeeds = [
+      { invoiceNumber: "INV-DEMO-1001", supplier: seededSuppliers[0], status: PurchaseStatus.RECEIVED, dateOffset: 12, amountPaid: 100, method: PaymentMethod.CARD, items: [["NS-HOME-001", 8, 17], ["NS-HOME-003", 12, 5.5]] as const },
+      { invoiceNumber: "INV-DEMO-1002", supplier: seededSuppliers[1], status: PurchaseStatus.RECEIVED, dateOffset: 7, amountPaid: 0, method: PaymentMethod.CASH, items: [["NS-ACC-001", 10, 9.5], ["NS-ACC-002", 4, 20]] as const },
+      { invoiceNumber: "INV-DEMO-1003", supplier: seededSuppliers[2], status: PurchaseStatus.PENDING, dateOffset: 1, amountPaid: 0, method: PaymentMethod.CARD, items: [["NS-STAT-001", 20, 4.5], ["NS-WELL-002", 12, 8]] as const },
+    ];
+    for (const sample of purchaseSeeds) {
+      const items = sample.items.map(([sku, quantity, costPrice]) => {
+        const product = bySku.get(sku);
+        if (!product) throw new Error(`Seed purchase product ${sku} was not found.`);
+        return { product, quantity, costPrice };
+      });
+      const total = items.reduce((sum, item) => sum + item.quantity * item.costPrice, 0);
+      const purchaseDate = new Date();
+      purchaseDate.setDate(purchaseDate.getDate() - sample.dateOffset);
+      await prisma.$transaction(async (transaction) => {
+        const purchase = await transaction.purchase.create({
+          data: {
+            invoiceNumber: sample.invoiceNumber,
+            supplierId: sample.supplier.id,
+            status: sample.status,
+            paymentStatus: sample.amountPaid >= total ? "PAID" : sample.amountPaid > 0 ? "PARTIAL" : "UNPAID",
+            date: purchaseDate,
+            subtotal: total,
+            total,
+            amountPaid: sample.amountPaid,
+            items: { create: items.map((item) => ({ productId: item.product.id, quantity: item.quantity, costPrice: item.costPrice })) },
+            ...(sample.amountPaid > 0 ? { payments: { create: { supplierId: sample.supplier.id, amount: sample.amountPaid, method: sample.method, note: `Initial payment for ${sample.invoiceNumber}` } } } : {}),
+          },
+        });
+        await transaction.supplier.update({
+          where: { id: sample.supplier.id },
+          data: { balanceOwed: { increment: total - sample.amountPaid } },
+        });
+        if (sample.status === PurchaseStatus.RECEIVED) {
+          for (const item of items) {
+            await transaction.product.update({
+              where: { id: item.product.id },
+              data: { stock: { increment: item.quantity }, costPrice: item.costPrice },
+            });
+            await transaction.stockMovement.create({
+              data: {
+                productId: item.product.id,
+                userId: manager.id,
+                type: "PURCHASE_RECEIVED",
+                quantity: item.quantity,
+                reason: "Purchase received",
+                note: `Invoice ${purchase.invoiceNumber}`,
+                createdAt: purchaseDate,
+              },
+            });
+          }
+        }
+      });
+    }
+  }
+
+  if (await prisma.expense.count() === 0) {
+    const now = new Date();
+    const rentCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Rent" } });
+    const salariesCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Salaries" } });
+    const electricityCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Electricity" } });
+    const internetCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Internet" } });
+    await prisma.$transaction(async (transaction) => {
+      const recurringRows = [
+        { categoryId: rentCategory.id, amount: 3200, description: "Monthly store rent", dayOfMonth: 1, paymentMethod: ExpensePaymentMethod.BANK_TRANSFER },
+        { categoryId: salariesCategory.id, amount: 5400, description: "Monthly team payroll", dayOfMonth: 15, paymentMethod: ExpensePaymentMethod.BANK_TRANSFER },
+      ];
+      for (const ruleInput of recurringRows) {
+        const rule = await transaction.recurringExpense.create({
+          data: { ...ruleInput, lastGeneratedAt: new Date(now.getFullYear(), now.getMonth(), ruleInput.dayOfMonth, 9) },
+        });
+        await transaction.expense.create({
+          data: {
+            recurringExpenseId: rule.id,
+            categoryId: rule.categoryId,
+            amount: rule.amount,
+            description: rule.description,
+            date: rule.lastGeneratedAt!,
+            paymentMethod: rule.paymentMethod,
+            createdById: admin.id,
+          },
+        });
+      }
+      await transaction.expense.createMany({
+        data: [
+          { categoryId: electricityCategory.id, amount: 186.45, description: "December electricity bill", date: new Date(now.getFullYear(), now.getMonth(), 8), paymentMethod: ExpensePaymentMethod.BANK_TRANSFER, createdById: admin.id },
+          { categoryId: internetCategory.id, amount: 79.99, description: "Business internet", date: new Date(now.getFullYear(), now.getMonth(), 4), paymentMethod: ExpensePaymentMethod.CARD, createdById: admin.id },
+          { categoryId: await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Transport" } }).then((category) => category.id), amount: 42, description: "Local delivery and pickup", date: new Date(now.getFullYear(), now.getMonth(), 11), paymentMethod: ExpensePaymentMethod.CASH, createdById: manager.id },
+        ],
+      });
+    });
+  }
 
   if (await prisma.order.count() === 0) {
     const catalog = await prisma.product.findMany({ where: { isActive: true } });
@@ -88,7 +217,7 @@ async function main() {
       const createdAt = new Date();
       createdAt.setDate(createdAt.getDate() - Math.floor(index / 2));
       createdAt.setHours(9 + (index % 8), (index * 17) % 60, 0, 0);
-      await prisma.order.create({
+      const createdOrder = await prisma.order.create({
         data: {
           orderNumber: `NS-DEMO-${String(index + 1).padStart(4, "0")}`,
           userId: admin.id,
@@ -104,13 +233,25 @@ async function main() {
               productName: product.name,
               quantity,
               unitPrice: product.price,
+              costPrice: product.costPrice,
             })),
           },
         },
       });
+      await prisma.stockMovement.createMany({
+        data: items.map(({ product, quantity }) => ({
+          productId: product.id,
+          userId: admin.id,
+          type: "SALE",
+          quantity: -quantity,
+          reason: "Sale",
+          note: `Order ${createdOrder.orderNumber}`,
+          createdAt,
+        })),
+      });
     }
   }
-  console.log("Seed complete: sample products, 14 orders, and admin/cashier accounts are ready.");
+  console.log("Seed complete: sample products, sales, purchases, expenses, suppliers, and admin/manager/cashier accounts are ready.");
 }
 
 main()
