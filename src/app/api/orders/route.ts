@@ -92,7 +92,7 @@ export async function POST(request: Request) {
             }),
           },
         },
-        include: { items: true },
+        include: { items: true, user: { select: { name: true } } },
       });
     }, { isolationLevel: "Serializable" });
     return Response.json({ order }, { status: 201 });

@@ -66,9 +66,13 @@ type Product = {
 type Order = {
   id: string;
   dbId?: string;
-  timestamp?: string;
+  timestamp: string;
   date: string;
+  cashierName: string;
   items: { name: string; quantity: number; price: number }[];
+  subtotal: number;
+  discount: number;
+  tax: number;
   total: number;
   payment: "Cash" | "Card";
   status: "Completed" | "Refunded";
@@ -136,7 +140,11 @@ type ApiOrder = {
   orderNumber: string;
   createdAt: string;
   items: { productName: string; quantity: number; unitPrice: string | number }[];
+  subtotal: string | number;
+  discount: string | number;
+  tax: string | number;
   total: string | number;
+  user: { name: string } | null;
   paymentMethod: "CASH" | "CARD";
   status: "COMPLETED" | "REFUNDED";
 };
@@ -279,7 +287,11 @@ const fromApiOrder = (order: ApiOrder): Order => ({
   dbId: order.id,
   timestamp: order.createdAt,
   date: new Date(order.createdAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }),
+  cashierName: order.user?.name ?? "Staff",
   items: order.items.map((item) => ({ name: item.productName, quantity: item.quantity, price: Number(item.unitPrice) })),
+  subtotal: Number(order.subtotal),
+  discount: Number(order.discount),
+  tax: Number(order.tax),
   total: Number(order.total),
   payment: order.paymentMethod === "CASH" ? "Cash" : "Card",
   status: order.status === "REFUNDED" ? "Refunded" : "Completed",
@@ -319,13 +331,77 @@ function Pagination({ currentPage, pageCount, onChange }: { currentPage: number;
   </div>;
 }
 
-function Modal({ title, children, onClose, wide = false }: { title: string; children: React.ReactNode; onClose: () => void; wide?: boolean }) {
+function Modal({ title, children, onClose, wide = false, printable = false }: { title: string; children: React.ReactNode; onClose: () => void; wide?: boolean; printable?: boolean }) {
   return (
-    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className={`modal-backdrop ${printable ? "modal-backdrop-printable" : ""}`} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section className={`modal ${wide ? "modal-wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-heading"><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="Close"><X size={18} /></button></div>
         {children}
       </section>
+    </div>
+  );
+}
+
+function ReceiptDocument({
+  order,
+  settings,
+  money,
+}: {
+  order: Order;
+  settings: StoreSettings;
+  money: (amount: number) => string;
+}) {
+  const totalItems = order.items.reduce((sum, item) => sum + item.quantity, 0);
+
+  return (
+    <div className="receipt-print-area">
+      <article className="receipt-document">
+        <header className="receipt-business">
+          {settings.logoUrl
+            ? <Image src="/logo" alt={settings.businessName} width={160} height={54} unoptimized />
+            : <strong>{settings.businessName || "Point of Sale"}</strong>}
+          {settings.address && <span>{settings.address}</span>}
+          {settings.phone && <span>{settings.phone}</span>}
+          <div className="receipt-title">SALES RECEIPT</div>
+        </header>
+
+        <dl className="receipt-meta">
+          <div><dt>Receipt no.</dt><dd>{order.id}</dd></div>
+          <div><dt>Date &amp; time</dt><dd>{new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }).format(new Date(order.timestamp))}</dd></div>
+          <div><dt>Cashier</dt><dd>{order.cashierName}</dd></div>
+        </dl>
+
+        <table className="receipt-table">
+          <thead><tr><th>Item</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead>
+          <tbody>
+            {order.items.map((item, index) => (
+              <tr key={`${item.name}-${index}`}>
+                <td>{item.name}</td>
+                <td>{item.quantity}</td>
+                <td>{money(item.price)}</td>
+                <td>{money(item.quantity * item.price)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        <dl className="receipt-totals">
+          <div><dt>Items</dt><dd>{totalItems}</dd></div>
+          <div><dt>Subtotal</dt><dd>{money(order.subtotal)}</dd></div>
+          {order.discount > 0 && <div><dt>Discount</dt><dd>−{money(order.discount)}</dd></div>}
+          <div><dt>Tax</dt><dd>{money(order.tax)}</dd></div>
+          <div className="receipt-grand-total"><dt>Total</dt><dd>{money(order.total)}</dd></div>
+        </dl>
+
+        <div className="receipt-payment">
+          <span>{order.status === "Refunded" ? "Order status" : "Paid by"}</span>
+          <strong>{order.status === "Refunded" ? "Refunded" : order.payment}</strong>
+        </div>
+        <footer className="receipt-thanks">
+          <strong>{order.status === "Refunded" ? "Refund recorded" : "Thank you for your purchase"}</strong>
+          <span>Please keep this receipt for your records.</span>
+        </footer>
+      </article>
     </div>
   );
 }
@@ -464,7 +540,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const money = (amount: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: storeSettings.currency }).format(amount);
   const categories = useMemo(() => ["All items", ...productCategories.map((item) => item.name)], [productCategories]);
   const cartSubtotal = cart.reduce((sum, line) => sum + line.product.price * line.quantity, 0);
-  const tax = Math.max(0, cartSubtotal - discount) * (storeSettings.taxRate / 100);
+  const tax = Math.round(Math.max(0, cartSubtotal - discount) * (storeSettings.taxRate / 100) * 100) / 100;
   const cartTotal = Math.max(0, cartSubtotal - discount) + tax;
   const lowStock = products.filter((product) => product.stock <= product.reorderLevel).length;
   const totalExpenses = dashboardData?.today.expenses ?? 0;
@@ -1786,8 +1862,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       </Modal>}
       {dialog === "confirm-user-delete" && userDeleteTarget && <Modal title="Delete this user?" onClose={() => setDialog(null)}><p className="confirm-copy">Delete <strong>{userDeleteTarget.name}</strong>? Users with order, inventory, or expense activity cannot be removed.</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog(null)}>Keep user</button><button className="button button-danger" onClick={() => deleteUser(userDeleteTarget)}>Delete user</button></div></Modal>}
       {dialog === "checkout" && <Modal title="Complete your sale" onClose={() => setDialog(null)}><div className="checkout-modal-total"><span>Total due</span><strong>{money(cartTotal)}</strong></div><p className="modal-label">Choose a payment method</p><div className="payment-options"><button className={payment === "Card" ? "payment-option selected" : "payment-option"} onClick={() => setPayment("Card")}><CreditCard size={20} /><strong>Card</strong><small>Credit or debit</small>{payment === "Card" && <Check size={15} className="payment-check" />}</button><button className={payment === "Cash" ? "payment-option selected" : "payment-option"} onClick={() => setPayment("Cash")}><Banknote size={20} /><strong>Cash</strong><small>In-person payment</small>{payment === "Cash" && <Check size={15} className="payment-check" />}</button></div><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog(null)}>Back to order</button><button className="button button-accent" disabled={processingSale} onClick={completeCheckout}>{processingSale ? "Processing…" : `Charge ${money(cartTotal)}`} <ChevronRight size={16} /></button></div></Modal>}
-      {dialog === "receipt" && selectedOrder && <Modal title="Sale complete" onClose={() => setDialog(null)}><div className="print-brand receipt-brand">{storeSettings.logoUrl ? <Image src="/logo" alt={storeSettings.businessName} width={190} height={58} unoptimized /> : <strong>{storeSettings.businessName}</strong>}<span>{storeSettings.address}{storeSettings.phone ? ` · ${storeSettings.phone}` : ""}</span></div><div className="receipt-success"><span><Check size={22} /></span><strong>Payment received</strong><small>{selectedOrder.id} · {selectedOrder.date}</small></div><div className="receipt-items">{selectedOrder.items.map((item) => <div key={item.name}><span>{item.quantity} × {item.name}</span><strong>{money(item.quantity * item.price)}</strong></div>)}<div><span>Payment · {selectedOrder.payment}</span><strong>{money(selectedOrder.total)}</strong></div></div><div className="modal-actions"><button className="button button-outline" onClick={() => window.print()}><Printer size={15} />Print receipt</button><button className="button button-accent" onClick={() => setDialog(null)}>Done <Check size={15} /></button></div></Modal>}
-      {dialog === "order" && selectedOrder && <Modal title={`Order ${selectedOrder.id}`} onClose={() => setDialog(null)}><div className="print-brand receipt-brand">{storeSettings.logoUrl ? <Image src="/logo" alt={storeSettings.businessName} width={190} height={58} unoptimized /> : <strong>{storeSettings.businessName}</strong>}<span>{storeSettings.address}{storeSettings.phone ? ` · ${storeSettings.phone}` : ""}</span></div><div className="order-detail-meta"><span><CalendarDays size={14} />{selectedOrder.date}</span><span><CreditCard size={14} />{selectedOrder.payment}</span><span className={`status-pill ${selectedOrder.status === "Refunded" ? "status-muted" : ""}`}><span />{selectedOrder.status}</span></div><div className="receipt-items">{selectedOrder.items.map((item) => <div key={item.name}><span>{item.quantity} × {item.name}</span><strong>{money(item.quantity * item.price)}</strong></div>)}<div className="receipt-total"><span>Order total</span><strong>{money(selectedOrder.total)}</strong></div></div><div className="modal-actions"><button className="button button-outline" onClick={() => window.print()}><Printer size={15} />Print</button>{databaseRole === "ADMIN" && <button className="button button-danger" onClick={() => setDialog("delete-order")}>Delete order</button>}{databaseRole !== "CASHIER" && selectedOrder.status === "Completed" && <button className="button button-danger" onClick={() => setDialog("refund")}>Refund order</button>}</div></Modal>}
+      {dialog === "receipt" && selectedOrder && <Modal title="Sale complete" onClose={() => setDialog(null)} printable><div className="receipt-success receipt-screen-only"><span><Check size={22} /></span><strong>Payment received</strong><small>{selectedOrder.id} · {selectedOrder.date}</small></div><ReceiptDocument order={selectedOrder} settings={storeSettings} money={money} /><div className="modal-actions receipt-screen-only"><button className="button button-outline" onClick={() => window.print()}><Printer size={15} />Print receipt</button><button className="button button-accent" onClick={() => setDialog(null)}>Done <Check size={15} /></button></div></Modal>}
+      {dialog === "order" && selectedOrder && <Modal title={`Order ${selectedOrder.id}`} onClose={() => setDialog(null)} printable><ReceiptDocument order={selectedOrder} settings={storeSettings} money={money} /><div className="modal-actions receipt-screen-only"><button className="button button-outline" onClick={() => window.print()}><Printer size={15} />Print receipt</button>{databaseRole === "ADMIN" && <button className="button button-danger" onClick={() => setDialog("delete-order")}>Delete order</button>}{databaseRole !== "CASHIER" && selectedOrder.status === "Completed" && <button className="button button-danger" onClick={() => setDialog("refund")}>Refund order</button>}</div></Modal>}
       {dialog === "refund" && selectedOrder && <Modal title="Refund this order?" onClose={() => setDialog("order")}><p className="confirm-copy">This will mark <strong>{selectedOrder.id}</strong> as refunded and return the sold items to your inventory. This action can’t be undone.</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog("order")}>Keep order</button><button className="button button-danger" onClick={() => refundOrder(selectedOrder)}>Confirm refund</button></div></Modal>}
       {dialog === "delete-product" && editingProduct && <Modal title="Delete this product?" onClose={() => setDialog(null)}><p className="confirm-copy">Remove <strong>{editingProduct.name}</strong> from your catalog? This product won’t be available for new sales.</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog(null)}>Keep product</button><button className="button button-danger" onClick={() => deleteProduct(editingProduct)}>Delete product</button></div></Modal>}
       {dialog === "delete-order" && selectedOrder && <Modal title="Delete this order?" onClose={() => setDialog("order")}><p className="confirm-copy">Permanently remove <strong>{selectedOrder.id}</strong>?{selectedOrder.status === "Completed" ? " Its sold items will be returned to inventory." : " This order has already been refunded."}</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog("order")}>Keep order</button><button className="button button-danger" onClick={() => deleteOrder(selectedOrder)}>Delete order</button></div></Modal>}
