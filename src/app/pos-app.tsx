@@ -351,8 +351,6 @@ function ReceiptDocument({
   settings: StoreSettings;
   money: (amount: number) => string;
 }) {
-  const totalItems = order.items.reduce((sum, item) => sum + item.quantity, 0);
-
   return (
     <div className="receipt-print-area">
       <article className="receipt-document">
@@ -386,7 +384,6 @@ function ReceiptDocument({
         </table>
 
         <dl className="receipt-totals">
-          <div><dt>Items</dt><dd>{totalItems}</dd></div>
           <div><dt>Subtotal</dt><dd>{money(order.subtotal)}</dd></div>
           {order.discount > 0 && <div><dt>Discount</dt><dd>−{money(order.discount)}</dd></div>}
           <div><dt>Tax</dt><dd>{money(order.tax)}</dd></div>
@@ -399,7 +396,7 @@ function ReceiptDocument({
         </div>
         <footer className="receipt-thanks">
           <strong>{order.status === "Refunded" ? "Refund recorded" : "Thank you for your purchase"}</strong>
-          <span>Please keep this receipt for your records.</span>
+          <span className="receipt-developer">Developed by PixoraSoftTech</span>
         </footer>
       </article>
     </div>
@@ -1661,7 +1658,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   }
 
   return (
-    <main className="app-shell">
+    <main className={`app-shell ${dialog === "receipt" || dialog === "order" ? "app-shell-with-receipt" : ""}`}>
       <aside className={`sidebar ${mobileMenu ? "sidebar-open" : ""}`}>
         <button className="brand-lockup" onClick={() => navigate("Dashboard")} aria-label={`${storeSettings.businessName || "POS"} home`}>
           {storeSettings.logoUrl
