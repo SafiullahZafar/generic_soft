@@ -3,7 +3,7 @@ import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 
 const cookieName = "northstar_session";
-const sessionDuration = 60 * 60 * 12;
+const sessionDuration = 60 * 60 * 24 * 30;
 
 function secretKey() {
   const secret = process.env.AUTH_SECRET;

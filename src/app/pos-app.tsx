@@ -179,7 +179,7 @@ type Purchase = {
 type StockMovement = { id: string; productId: number; productName: string; type: string; quantity: number; reason: string; note: string; user: string; createdAt: string };
 type ExpenseCategory = { id: number; name: string; isSystem: boolean };
 type Expense = { id: string; date: string; categoryId: number; categoryName: string; amount: number; paymentMethod: string; description: string; receiptUrl: string | null; recurring: boolean };
-type StoreSettings = { businessName: string; address: string; phone: string; currency: string; taxRate: number; logoUrl: string | null };
+type StoreSettings = { businessName: string; address: string | null; phone: string | null; currency: string; taxRate: number; logoUrl: string | null };
 type AppRole = "ADMIN" | "MANAGER" | "CASHIER";
 export type Page = "Dashboard" | "Sales" | "Products" | "Orders" | "Inventory" | "Purchases" | "Suppliers" | "Expenses" | "Reports" | "Settings" | "Categories" | "Users";
 
@@ -1588,9 +1588,10 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     <main className="app-shell">
       <aside className={`sidebar ${mobileMenu ? "sidebar-open" : ""}`}>
         <button className="brand-lockup" onClick={() => navigate("Dashboard")} aria-label={`${storeSettings.businessName || "POS"} home`}>
-          {storeSettings.logoUrl ? <Image className="sidebar-logo" src="/logo" alt={storeSettings.businessName || "Business logo"} width={190} height={42} unoptimized /> : <span className="brand-name">{storeSettings.businessName || "Point of Sale"}</span>}
+          {storeSettings.logoUrl
+            ? <Image className="sidebar-logo" src="/logo" alt={storeSettings.businessName || "Business logo"} width={190} height={42} unoptimized />
+            : <><span className="brand-mark" aria-hidden="true"><ShoppingBag size={17} strokeWidth={2} /></span><span className="brand-name">{storeSettings.businessName || "Point of Sale"}</span></>}
         </button>
-        <div className="store-switcher"><span className="store-icon">{storeSettings.businessName.charAt(0).toUpperCase()}</span><span className="store-copy"><strong>{storeSettings.businessName}</strong>{storeSettings.address && <small>{storeSettings.address}</small>}</span></div>
         <nav className="sidebar-nav">{renderNavigation()}</nav>
         <div className="sidebar-bottom">
           <div className="profile-row"><Avatar initials={profileInitials} /><span className="profile-copy"><strong>{profileName}</strong><small>{profileRoleLabel}</small></span></div>
@@ -1759,8 +1760,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
               <div className="store-profile"><span className="store-profile-mark">{settingsLogo || settingsDraft.logoUrl ? <Image src={settingsLogo ?? settingsDraft.logoUrl ?? ""} alt="Business logo preview" width={43} height={43} unoptimized /> : settingsDraft.businessName.slice(0, 1).toUpperCase()}</span><div><strong>{settingsDraft.businessName || "Your business"}</strong><small>Business logo · PNG, JPG, WebP, GIF or AVIF up to 1.8 MB</small></div><label className="button button-outline logo-upload-button"><Upload size={15} />Upload logo<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" onChange={(event) => { const file = event.target.files?.[0]; if (file) readImageFile(file, setSettingsLogo); event.currentTarget.value = ""; }} /></label></div>
               {formError && <p className="form-error" role="alert">{formError}</p>}
               <label className="settings-label">Business name<input required value={settingsDraft.businessName} onChange={(event) => setSettingsDraft((current) => ({ ...current, businessName: event.target.value }))} /></label>
-              <label className="settings-label">Business address<input value={settingsDraft.address} onChange={(event) => setSettingsDraft((current) => ({ ...current, address: event.target.value }))} /></label>
-              <div className="settings-two-col"><label className="settings-label">Phone<input value={settingsDraft.phone} onChange={(event) => setSettingsDraft((current) => ({ ...current, phone: event.target.value }))} /></label><label className="settings-label">Currency<select value={settingsDraft.currency} onChange={(event) => setSettingsDraft((current) => ({ ...current, currency: event.target.value }))}><option value="USD">USD — US Dollar</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — British Pound</option><option value="CAD">CAD — Canadian Dollar</option><option value="AUD">AUD — Australian Dollar</option></select></label></div>
+              <label className="settings-label">Business address<input value={settingsDraft.address ?? ""} onChange={(event) => setSettingsDraft((current) => ({ ...current, address: event.target.value }))} /></label>
+              <div className="settings-two-col"><label className="settings-label">Phone<input value={settingsDraft.phone ?? ""} onChange={(event) => setSettingsDraft((current) => ({ ...current, phone: event.target.value }))} /></label><label className="settings-label">Currency<select value={settingsDraft.currency} onChange={(event) => setSettingsDraft((current) => ({ ...current, currency: event.target.value }))}><option value="USD">USD — US Dollar</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — British Pound</option><option value="CAD">CAD — Canadian Dollar</option><option value="AUD">AUD — Australian Dollar</option></select></label></div>
               <label className="settings-label settings-tax-label">Tax rate (%)<input type="number" min="0" max="100" step="0.01" value={settingsDraft.taxRate} onChange={(event) => setSettingsDraft((current) => ({ ...current, taxRate: Number(event.target.value) }))} /></label>
               {connectionError && <p className="form-error" role="alert">{connectionError}</p>}
               <div className="settings-form-actions"><button className="button button-accent" type="submit">Save business settings</button></div>

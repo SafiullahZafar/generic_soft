@@ -24,6 +24,8 @@ Each sidebar module has a direct URL and its own App Router `page.tsx` entry:
 
 The root route (`/`) sends signed-out visitors to `/login` and signed-in users to `/dashboard`. Role restrictions apply to direct navigation as well as the sidebar.
 
+Successful sign-in sessions last 30 days. Signing out clears the session immediately; signing in again starts a fresh 30-day session.
+
 ## Requirements
 
 - Node.js 20.9 or later
