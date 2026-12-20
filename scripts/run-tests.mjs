@@ -111,6 +111,7 @@ try {
     };
     runNodeScript("node_modules/prisma/build/index.js", ["migrate", "reset", "--force", "--skip-seed", "--skip-generate"], env);
     runNodeScript("scripts/test-legacy-migration.mjs", [], env);
+    runNodeScript("scripts/test-phase1-migration.mjs", [], env);
     runNodeScript("node_modules/vitest/vitest.mjs", ["run", "--config", "vitest.db.config.ts"], env);
     runNodeScript("scripts/test-backup-roundtrip.mjs", [], env);
   } else {

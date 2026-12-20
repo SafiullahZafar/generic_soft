@@ -10,15 +10,21 @@ const Decimal = Prisma.Decimal;
 export const backupModels = [
   ["users", "user"],
   ["categories", "category"],
+  ["customers", "customer"],
+  ["customerAliases", "customerAlias"],
   ["products", "product"],
+  ["productAliases", "productAlias"],
   ["orders", "order"],
   ["orderItems", "orderItem"],
+  ["customerPayments", "customerPayment"],
+  ["ledgerEntries", "ledgerEntry"],
   ["suppliers", "supplier"],
   ["purchases", "purchase"],
   ["purchaseItems", "purchaseItem"],
   ["supplierPayments", "supplierPayment"],
   ["stockMovements", "stockMovement"],
   ["expenseCategories", "expenseCategory"],
+  ["expenseCategoryAliases", "expenseCategoryAlias"],
   ["expenses", "expense"],
   ["recurringExpenses", "recurringExpense"],
   ["settings", "storeSettings"],
@@ -27,15 +33,21 @@ export const backupModels = [
 export const databaseTableNames = {
   users: "users",
   categories: "categories",
+  customers: "customers",
+  customerAliases: "customer_aliases",
   products: "products",
+  productAliases: "product_aliases",
   orders: "orders",
   orderItems: "order_items",
+  customerPayments: "customer_payments",
+  ledgerEntries: "ledger_entries",
   suppliers: "suppliers",
   purchases: "purchases",
   purchaseItems: "purchase_items",
   supplierPayments: "supplier_payments",
   stockMovements: "stock_movements",
   expenseCategories: "expense_categories",
+  expenseCategoryAliases: "expense_category_aliases",
   expenses: "expenses",
   recurringExpenses: "recurring_expenses",
   settings: "settings",
@@ -43,12 +55,14 @@ export const databaseTableNames = {
 
 const decimalFields = {
   products: ["price", "costPrice", "stock", "reorderLevel"],
-  orders: ["subtotal", "discount", "tax", "total"],
+  orders: ["subtotal", "discount", "tax", "total", "paidAmount"],
   orderItems: ["quantity", "unitPrice", "costPrice"],
   suppliers: ["balanceOwed"],
   purchases: ["subtotal", "total", "amountPaid"],
   purchaseItems: ["quantity", "returnedQuantity", "costPrice"],
   supplierPayments: ["amount"],
+  customerPayments: ["amount"],
+  ledgerEntries: ["amount"],
   stockMovements: ["quantity"],
   expenses: ["amount"],
   recurringExpenses: ["amount"],
@@ -58,7 +72,8 @@ const decimalFields = {
 const booleanFields = {
   users: [],
   categories: [],
-  products: ["isActive"],
+  products: ["isActive", "trackStock"],
+  customers: ["archived"],
   orders: [],
   orderItems: [],
   suppliers: ["isActive"],
@@ -75,17 +90,23 @@ const booleanFields = {
 export const restoreOrder = [
   "users",
   "categories",
+  "customers",
   "suppliers",
   "expenseCategories",
   "settings",
   "products",
+  "customerAliases",
+  "productAliases",
   "orders",
   "purchases",
   "recurringExpenses",
   "supplierPayments",
+  "customerPayments",
+  "ledgerEntries",
   "stockMovements",
   "orderItems",
   "purchaseItems",
+  "expenseCategoryAliases",
   "expenses",
 ];
 
@@ -226,6 +247,27 @@ export async function restoreSnapshotRowsWithSql(prisma, tables, { requireLegacy
   ];
 
   if (requireLegacySchema) {
+    const phase1OnlyTables = [
+      "customers",
+      "customerAliases",
+      "customerPayments",
+      "ledgerEntries",
+      "productAliases",
+      "expenseCategoryAliases",
+    ];
+    if (phase1OnlyTables.some((tableName) => (tables[tableName] ?? []).length > 0) ||
+        (tables.orders ?? []).some((order) =>
+          (Object.hasOwn(order, "customerId") && order.customerId !== null) ||
+          order.paymentMethod === "CREDIT" ||
+          (Object.hasOwn(order, "source") && order.source !== "pos") ||
+          (Object.hasOwn(order, "paidAmount") &&
+            new Decimal(String(order.paidAmount)).neq(String(order.total)))) ||
+        (tables.products ?? []).some((product) => product.trackStock === false) ||
+        (tables.expenses ?? []).some((expense) =>
+          Object.hasOwn(expense, "source") && expense.source !== "pos")) {
+      throw new Error("Pre-Phase 0 restore cannot preserve Phase 1 customer, credit, or non-POS records.");
+    }
+
     const productColumns = tableColumns.get("products") ?? [];
     if (productColumns.some((column) => column.columnName === "unit")) {
       throw new Error("Restore target is not the pre-Phase 0 schema.");
@@ -241,6 +283,7 @@ export async function restoreSnapshotRowsWithSql(prisma, tables, { requireLegacy
   for (const tableName of Object.keys(tables)) {
     const sqlTable = databaseTableNames[tableName];
     const definitions = tableColumns.get(sqlTable);
+    if (requireLegacySchema && !definitions && (tables[tableName] ?? []).length === 0) continue;
     if (!sqlTable || !/^[a-z_]+$/.test(sqlTable) || !definitions) {
       throw new Error("Restore target is missing a required Prisma table.");
     }
@@ -268,11 +311,18 @@ export async function restoreSnapshotRowsWithSql(prisma, tables, { requireLegacy
       const sqlTable = databaseTableNames[tableName];
       const definitions = tableColumns.get(sqlTable);
       const rows = (tables[tableName] ?? []).map(decodeSnapshotValue);
+      if (requireLegacySchema && !definitions && rows.length === 0) continue;
+      if (!definitions) throw new Error("Restore target is missing a required Prisma table.");
       const allowedColumns = new Set(definitions.map((column) => column.columnName));
       const extraFields = new Set(rows.flatMap((row) =>
         Object.keys(row).filter((key) => !allowedColumns.has(key))));
-      if (extraFields.size && !(requireLegacySchema && tableName === "products" &&
-          [...extraFields].every((field) => field === "unit"))) {
+      const legacyFields = {
+        products: new Set(["unit", "trackStock"]),
+        orders: new Set(["customerId", "paidAmount", "source"]),
+        expenses: new Set(["source"]),
+      }[tableName] ?? new Set();
+      if (extraFields.size && !(requireLegacySchema &&
+          [...extraFields].every((field) => legacyFields.has(field)))) {
         throw new Error("Backup contains fields not supported by the restore schema.");
       }
       const selectedColumns = definitions

@@ -46,8 +46,10 @@ export const userInput = z.object({
 });
 
 export const saleInput = z.object({
-  paymentMethod: z.enum(["CASH", "CARD"]),
+  paymentMethod: z.enum(["CASH", "CARD", "CREDIT"]),
   discount: boundedMoneyInput.default(new Prisma.Decimal(0)),
+  customerId: z.string().trim().min(1).max(191).optional(),
+  paidAmount: boundedMoneyInput.default(new Prisma.Decimal(0)),
   items: z.array(z.object({
     productId: z.coerce.number().int().positive(),
     quantity: boundedQuantityInput.refine((value) => value.isPositive() && value.lte(10000), "Quantity must be positive and no greater than 10000."),
@@ -57,6 +59,35 @@ export const saleInput = z.object({
   if (new Set(ids).size !== ids.length) {
     context.addIssue({ code: "custom", message: "Each product may only appear once per sale.", path: ["items"] });
   }
+  if (sale.paymentMethod === "CREDIT" && !sale.customerId) {
+    context.addIssue({ code: "custom", message: "Choose a customer for a credit sale.", path: ["customerId"] });
+  }
+  if (sale.paymentMethod !== "CREDIT" && !sale.paidAmount.isZero()) {
+    context.addIssue({ code: "custom", message: "An amount received now is only valid for a credit sale.", path: ["paidAmount"] });
+  }
+});
+
+const customerFields = {
+  name: z.string().trim().min(1).max(160),
+  phone: z.string().trim().max(40).optional().nullable(),
+  aliases: z.array(z.string().trim().min(1).max(160)).max(30).default([]),
+};
+
+export const customerCreateInput = z.object({
+  ...customerFields,
+  openingBalance: boundedMoneyInput.default(new Prisma.Decimal(0)),
+});
+
+export const customerUpdateInput = z.object(customerFields);
+
+export const customerArchiveInput = z.object({
+  archived: z.boolean(),
+});
+
+export const customerPaymentInput = z.object({
+  amount: boundedMoneyInput.refine((value) => value.isPositive(), "Amount must be greater than zero."),
+  method: z.enum(["CASH", "CARD", "BANK_TRANSFER", "OTHER"]),
+  note: z.string().trim().max(500).optional(),
 });
 
 export const supplierInput = z.object({

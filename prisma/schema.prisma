@@ -20,6 +20,30 @@ enum PaymentMethod {
   OTHER
 }
 
+enum OrderPaymentMethod {
+  CASH
+  CARD
+  CREDIT
+  BANK_TRANSFER
+  OTHER
+}
+
+enum CustomerPaymentMethod {
+  CASH
+  CARD
+  BANK_TRANSFER
+  OTHER
+}
+
+enum LedgerEntryType {
+  OPENING
+  CREDIT_SALE
+  PAYMENT
+  REFUND
+  ADJUSTMENT
+  VOID
+}
+
 enum OrderStatus {
   COMPLETED
   REFUNDED
@@ -59,18 +83,50 @@ enum ExpensePaymentMethod {
 }
 
 model User {
-  id              String          @id @default(cuid())
-  name            String
-  email           String          @unique
-  passwordHash    String
-  role            UserRole        @default(CASHIER)
-  orders          Order[]
-  stockMovements  StockMovement[]
-  createdExpenses Expense[]
-  createdAt       DateTime        @default(now())
-  updatedAt       DateTime        @updatedAt
+  id               String            @id @default(cuid())
+  name             String
+  email            String            @unique
+  passwordHash     String
+  role             UserRole          @default(CASHIER)
+  orders           Order[]
+  stockMovements   StockMovement[]
+  createdExpenses  Expense[]
+  customerPayments CustomerPayment[]
+  ledgerEntries    LedgerEntry[]
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
 
   @@map("users")
+}
+
+model Customer {
+  id        String            @id @default(cuid())
+  name      String
+  phone     String?
+  archived  Boolean           @default(false)
+  source    String            @default("pos") @db.VarChar(16)
+  aliases   CustomerAlias[]
+  orders    Order[]
+  payments  CustomerPayment[]
+  ledger    LedgerEntry[]
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+
+  @@index([name, archived])
+  @@index([phone, archived])
+  @@map("customers")
+}
+
+model CustomerAlias {
+  id              Int      @id @default(autoincrement())
+  customerId      String
+  customer        Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  alias           String   @db.VarChar(160)
+  normalizedAlias String   @db.VarChar(160)
+
+  @@unique([customerId, normalizedAlias])
+  @@index([normalizedAlias])
+  @@map("customer_aliases")
 }
 
 model Category {
@@ -94,9 +150,11 @@ model Product {
   stock          Decimal         @default(0) @db.Decimal(12, 3)
   reorderLevel   Decimal         @default(5) @db.Decimal(12, 3)
   unit           ProductUnit     @default(PIECE)
+  trackStock     Boolean         @default(true)
   isActive       Boolean         @default(true)
   categoryId     Int
   category       Category        @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  aliases        ProductAlias[]
   orderItems     OrderItem[]
   purchaseItems  PurchaseItem[]
   stockMovements StockMovement[]
@@ -108,22 +166,40 @@ model Product {
   @@map("products")
 }
 
-model Order {
-  id            String        @id @default(cuid())
-  orderNumber   String        @unique
-  userId        String?
-  user          User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
-  paymentMethod PaymentMethod
-  status        OrderStatus   @default(COMPLETED)
-  refundedAt    DateTime?
-  subtotal      Decimal       @db.Decimal(10, 2)
-  discount      Decimal       @default(0) @db.Decimal(10, 2)
-  tax           Decimal       @db.Decimal(10, 2)
-  total         Decimal       @db.Decimal(10, 2)
-  items         OrderItem[]
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+model ProductAlias {
+  id              Int     @id @default(autoincrement())
+  productId       Int
+  product         Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  alias           String  @db.VarChar(160)
+  normalizedAlias String  @db.VarChar(160)
 
+  @@unique([productId, normalizedAlias])
+  @@index([normalizedAlias])
+  @@map("product_aliases")
+}
+
+model Order {
+  id            String             @id @default(cuid())
+  orderNumber   String             @unique
+  userId        String?
+  user          User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
+  customerId    String?
+  customer      Customer?          @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  paymentMethod OrderPaymentMethod
+  paidAmount    Decimal            @default(0) @db.Decimal(10, 2)
+  source        String             @default("pos") @db.VarChar(16)
+  status        OrderStatus        @default(COMPLETED)
+  refundedAt    DateTime?
+  subtotal      Decimal            @db.Decimal(10, 2)
+  discount      Decimal            @default(0) @db.Decimal(10, 2)
+  tax           Decimal            @db.Decimal(10, 2)
+  total         Decimal            @db.Decimal(10, 2)
+  items         OrderItem[]
+  ledgerEntries LedgerEntry[]
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  @@index([customerId, createdAt])
   @@index([createdAt])
   @@index([status, createdAt])
   @@index([refundedAt])
@@ -232,20 +308,71 @@ model StockMovement {
 }
 
 model ExpenseCategory {
-  id                Int                @id @default(autoincrement())
-  name              String             @unique
-  isSystem          Boolean            @default(false)
+  id                Int                    @id @default(autoincrement())
+  name              String                 @unique
+  isSystem          Boolean                @default(false)
+  aliases           ExpenseCategoryAlias[]
   expenses          Expense[]
   recurringExpenses RecurringExpense[]
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
 
   @@map("expense_categories")
+}
+
+model ExpenseCategoryAlias {
+  id              Int             @id @default(autoincrement())
+  categoryId      Int
+  category        ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  alias           String          @db.VarChar(160)
+  normalizedAlias String          @db.VarChar(160)
+
+  @@unique([categoryId, normalizedAlias])
+  @@index([normalizedAlias])
+  @@map("expense_category_aliases")
+}
+
+model CustomerPayment {
+  id          String                @id @default(cuid())
+  customerId  String
+  customer    Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  amount      Decimal               @db.Decimal(10, 2)
+  method      CustomerPaymentMethod
+  note        String?               @db.VarChar(500)
+  createdById String
+  createdBy   User                  @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  source      String                @default("pos") @db.VarChar(16)
+  ledger      LedgerEntry?
+  createdAt   DateTime              @default(now())
+
+  @@index([customerId, createdAt])
+  @@map("customer_payments")
+}
+
+model LedgerEntry {
+  id          String           @id @default(cuid())
+  customerId  String
+  customer    Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  type        LedgerEntryType
+  amount      Decimal          @db.Decimal(10, 2)
+  orderId     String?
+  order       Order?           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  paymentId   String?          @unique
+  payment     CustomerPayment? @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  source      String           @default("pos") @db.VarChar(16)
+  createdById String
+  createdBy   User             @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime         @default(now())
+
+  @@index([customerId, createdAt])
+  @@index([orderId])
+  @@map("ledger_entries")
 }
 
 model Expense {
   id                 String               @id @default(cuid())
   date               DateTime             @default(now())
+  source             String               @default("pos") @db.VarChar(16)
   categoryId         Int
   category           ExpenseCategory      @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   amount             Decimal              @db.Decimal(10, 2)

@@ -1,4 +1,4 @@
-import { ExpensePaymentMethod, PaymentMethod, PrismaClient, PurchaseStatus } from "@prisma/client";
+import { ExpensePaymentMethod, OrderPaymentMethod, PaymentMethod, PrismaClient, PurchaseStatus } from "@prisma/client";
 import { hash } from "bcryptjs";
 import { calculateLineTotals, calculateOrderTotals, decimal } from "../src/server/services/decimal-math";
 
@@ -21,7 +21,7 @@ const suppliers = [
   { name: "Juniper Paper Co.", phone: "+1 415 555 0162", email: "trade@juniperpaper.example", address: "Berkeley, CA" },
 ];
 
-const expenseCategoryNames = ["Rent", "Salaries", "Electricity", "Internet", "Transport", "Maintenance", "Other"];
+const expenseCategoryNames = ["General", "Rent", "Salaries", "Electricity", "Internet", "Transport", "Maintenance", "Other"];
 
 function requiredSeedPassword(name: string) {
   const password = process.env[name];
@@ -230,7 +230,9 @@ async function main() {
         data: {
           orderNumber: `NS-DEMO-${String(index + 1).padStart(4, "0")}`,
           userId: admin.id,
-          paymentMethod: index % 2 === 0 ? PaymentMethod.CARD : PaymentMethod.CASH,
+          paymentMethod: index % 2 === 0 ? OrderPaymentMethod.CARD : OrderPaymentMethod.CASH,
+          paidAmount: totals.total,
+          source: "pos",
           subtotal: totals.subtotal,
           discount: decimal("0"),
           tax: totals.tax,

@@ -22,4 +22,18 @@ describe("decimal input validation", () => {
     const sale = saleInput.parse({ paymentMethod: "CASH", items: [{ productId: 1, quantity: "0.5" }] });
     expect(sale.items[0].quantity.toFixed(3)).toBe("0.500");
   });
+
+  it("requires a customer for credit sales and preserves decimal payment amounts", () => {
+    expect(() => saleInput.parse({
+      paymentMethod: "CREDIT",
+      items: [{ productId: 1, quantity: "1" }],
+    })).toThrow("Choose a customer for a credit sale.");
+    const sale = saleInput.parse({
+      paymentMethod: "CREDIT",
+      customerId: "customer-1",
+      paidAmount: "2.50",
+      items: [{ productId: 1, quantity: "1" }],
+    });
+    expect(sale.paidAmount.toFixed(2)).toBe("2.50");
+  });
 });

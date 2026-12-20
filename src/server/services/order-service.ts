@@ -1,0 +1,105 @@
+import { randomUUID } from "node:crypto";
+import type { Prisma } from "@prisma/client";
+import { calculateOrderTotals, quantity } from "@/server/services/decimal-math";
+import type { saleInput } from "@/lib/validation";
+import type { z } from "zod";
+
+export type SaleInput = z.infer<typeof saleInput>;
+export type RecordSource = "pos" | "voice";
+
+export async function createOrder(
+  transaction: Prisma.TransactionClient,
+  input: SaleInput,
+  userId: string,
+  source: RecordSource = "pos",
+) {
+  const products = await transaction.product.findMany({
+    where: { id: { in: input.items.map((item) => item.productId) }, isActive: true },
+  });
+  if (products.length !== input.items.length) throw new Error("One or more products are unavailable.");
+
+  const productMap = new Map(products.map((product) => [product.id, product]));
+  for (const item of input.items) {
+    const product = productMap.get(item.productId);
+    if (!product) throw new Error("One or more products are unavailable.");
+    if (product.trackStock && product.stock.lt(item.quantity)) throw new Error(`Not enough stock for ${product.name}.`);
+    if (product.unit === "PIECE" && !item.quantity.isInteger()) throw new Error(`Quantity for ${product.name} must be a whole number.`);
+  }
+
+  const customer = input.customerId
+    ? await transaction.customer.findUnique({ where: { id: input.customerId } })
+    : null;
+  if (input.customerId && !customer) throw new Error("Customer not found.");
+  if (customer?.archived) throw new Error("Archived customers cannot be used for a sale.");
+  if (input.paymentMethod === "CREDIT" && !customer) throw new Error("Choose a customer for a credit sale.");
+
+  const settings = await transaction.storeSettings.findUnique({ where: { id: 1 }, select: { taxRate: true } });
+  const totals = calculateOrderTotals(input.items.map((item) => ({
+    unitPrice: productMap.get(item.productId)!.price,
+    quantity: item.quantity,
+  })), input.discount, settings?.taxRate ?? 8);
+  const paidAmount = input.paymentMethod === "CREDIT" ? input.paidAmount : totals.total;
+
+  for (const item of input.items) {
+    const product = productMap.get(item.productId)!;
+    if (!product.trackStock) continue;
+    const update = await transaction.product.updateMany({
+      where: { id: item.productId, isActive: true, trackStock: true, stock: { gte: item.quantity } },
+      data: { stock: { decrement: item.quantity } },
+    });
+    if (update.count !== 1) throw new Error("Inventory changed during checkout. Please review the cart and try again.");
+    await transaction.stockMovement.create({
+      data: {
+        productId: item.productId,
+        userId,
+        type: "SALE",
+        quantity: quantity(item.quantity).negated(),
+        reason: "Sale",
+        note: "POS checkout",
+      },
+    });
+  }
+
+  const order = await transaction.order.create({
+    data: {
+      orderNumber: `NS-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 4).toUpperCase()}`,
+      userId,
+      customerId: customer?.id,
+      paymentMethod: input.paymentMethod,
+      paidAmount,
+      source,
+      subtotal: totals.subtotal,
+      discount: totals.discount,
+      tax: totals.tax,
+      total: totals.total,
+      items: {
+        create: input.items.map((item) => {
+          const product = productMap.get(item.productId)!;
+          return {
+            productId: product.id,
+            productName: product.name,
+            quantity: item.quantity,
+            unitPrice: product.price,
+            costPrice: product.costPrice,
+          };
+        }),
+      },
+    },
+    include: { items: true, user: { select: { name: true } }, customer: { select: { id: true, name: true } } },
+  });
+
+  if (input.paymentMethod === "CREDIT" && customer) {
+    await transaction.ledgerEntry.create({
+      data: {
+        customerId: customer.id,
+        type: "CREDIT_SALE",
+        amount: totals.total.minus(paidAmount),
+        orderId: order.id,
+        source,
+        createdById: userId,
+      },
+    });
+  }
+
+  return order;
+}

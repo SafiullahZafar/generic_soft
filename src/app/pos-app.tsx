@@ -8,7 +8,6 @@ import {
   Bell,
   CalendarDays,
   Check,
-  ChevronDown,
   ChevronRight,
   Clock3,
   CreditCard,
@@ -50,6 +49,7 @@ import {
 } from "recharts";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import CustomerWorkspace from "./customers/customer-workspace";
 
 type Product = {
   id: number;
@@ -75,8 +75,16 @@ type Order = {
   discount: number;
   tax: number;
   total: number;
-  payment: "Cash" | "Card";
+  paidAmount: number;
+  customerName: string | null;
+  payment: "Cash" | "Card" | "Credit";
   status: "Completed" | "Refunded";
+};
+type ApiCustomer = {
+  id: string;
+  name: string;
+  archived: boolean;
+  balance: string | number;
 };
 
 type ApiProduct = {
@@ -146,8 +154,10 @@ type ApiOrder = {
   discount: string | number;
   tax: string | number;
   total: string | number;
+  paidAmount: string | number;
   user: { name: string } | null;
-  paymentMethod: "CASH" | "CARD";
+  customer: { id: string; name: string } | null;
+  paymentMethod: "CASH" | "CARD" | "CREDIT";
   status: "COMPLETED" | "REFUNDED";
 };
 
@@ -171,6 +181,11 @@ type ApiReport = {
   expensesByCategory: { category: string; amount: number }[];
   stockValuation: { id: number; name: string; sku: string; category: string; quantity: number; unitCost: number; value: number }[];
 };
+type ApiReceivables = {
+  customers: { id: string; name: string; phone: string | null; balance: string | number }[];
+  totalReceivable: string | number;
+  totalAdvance: string | number;
+};
 
 type Supplier = { id: number; name: string; phone: string; email: string; address: string; balanceOwed: number };
 type PurchaseLine = { id: number; productId: number; productName: string; quantity: number; costPrice: number; returnedQuantity: number };
@@ -191,12 +206,13 @@ type ExpenseCategory = { id: number; name: string; isSystem: boolean };
 type Expense = { id: string; date: string; categoryId: number; categoryName: string; amount: number; paymentMethod: string; description: string; receiptUrl: string | null; recurring: boolean };
 type StoreSettings = { businessName: string; address: string | null; phone: string | null; currency: string; taxRate: number; logoUrl: string | null };
 type AppRole = "ADMIN" | "MANAGER" | "CASHIER";
-export type Page = "Dashboard" | "Sales" | "Products" | "Orders" | "Inventory" | "Purchases" | "Suppliers" | "Expenses" | "Reports" | "Settings" | "Categories" | "Users";
+export type Page = "Dashboard" | "Sales" | "Products" | "Customers" | "Orders" | "Inventory" | "Purchases" | "Suppliers" | "Expenses" | "Reports" | "Settings" | "Categories" | "Users";
 
 const pageRoutes: Record<Page, string> = {
   Dashboard: "/dashboard",
   Sales: "/sales",
   Products: "/products",
+  Customers: "/customers",
   Categories: "/categories",
   Orders: "/orders",
   Inventory: "/inventory",
@@ -213,9 +229,9 @@ const pageForRoute = Object.fromEntries(
 ) as Record<string, Page>;
 
 const rolePages: Record<AppRole, Page[]> = {
-  ADMIN: ["Dashboard", "Sales", "Orders", "Products", "Categories", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports", "Settings", "Users"],
-  MANAGER: ["Dashboard", "Sales", "Orders", "Products", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports"],
-  CASHIER: ["Dashboard", "Sales", "Products", "Orders"],
+  ADMIN: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Categories", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports", "Settings", "Users"],
+  MANAGER: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports"],
+  CASHIER: ["Dashboard", "Sales", "Products", "Customers", "Orders"],
 };
 
 const initialProducts: Product[] = [];
@@ -296,7 +312,9 @@ const fromApiOrder = (order: ApiOrder): Order => ({
   discount: Number(order.discount),
   tax: Number(order.tax),
   total: Number(order.total),
-  payment: order.paymentMethod === "CASH" ? "Cash" : "Card",
+  paidAmount: Number(order.paidAmount),
+  customerName: order.customer?.name ?? null,
+  payment: order.paymentMethod === "CASH" ? "Cash" : order.paymentMethod === "CARD" ? "Card" : "Credit",
   status: order.status === "REFUNDED" ? "Refunded" : "Completed",
 });
 
@@ -370,6 +388,7 @@ function ReceiptDocument({
           <div><dt>Receipt no.</dt><dd>{order.id}</dd></div>
           <div><dt>Date &amp; time</dt><dd>{new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" }).format(new Date(order.timestamp))}</dd></div>
           <div><dt>Cashier</dt><dd>{order.cashierName}</dd></div>
+          {order.customerName && <div><dt>Customer</dt><dd>{order.customerName}</dd></div>}
         </dl>
 
         <table className="receipt-table">
@@ -394,9 +413,16 @@ function ReceiptDocument({
         </dl>
 
         <div className="receipt-payment">
-          <span>{order.status === "Refunded" ? "Order status" : "Paid by"}</span>
+          <span>{order.status === "Refunded" ? "Order status" : "Payment method"}</span>
           <strong>{order.status === "Refunded" ? "Refunded" : order.payment}</strong>
         </div>
+        {order.payment === "Credit" && order.status !== "Refunded" && <>
+          <div className="receipt-payment"><span>Paid now</span><strong>{money(order.paidAmount)}</strong></div>
+          <div className="receipt-payment">
+            <span>{order.total > order.paidAmount ? "Balance due" : "Advance"}</span>
+            <strong>{money(Math.abs(order.total - order.paidAmount))}</strong>
+          </div>
+        </>}
         <footer className="receipt-thanks">
           <strong>{order.status === "Refunded" ? "Refund recorded" : "Thank you for your purchase"}</strong>
           <span className="receipt-developer">Developed by PixoraSoftTech</span>
@@ -411,6 +437,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const router = useRouter();
   const page = pageForRoute[pathname] ?? initialPage;
   const [products, setProducts] = useState(initialProducts);
+  const [customers, setCustomers] = useState<ApiCustomer[]>([]);
   const [productCategories, setProductCategories] = useState<ProductCategory[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [ordersTotalCount, setOrdersTotalCount] = useState(0);
@@ -466,10 +493,13 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [dashboardError, setDashboardError] = useState("");
   const [processingSale, setProcessingSale] = useState(false);
   const [reportData, setReportData] = useState<ApiReport | null>(null);
+  const [receivablesData, setReceivablesData] = useState<ApiReceivables | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState("");
   const [discount, setDiscount] = useState(0);
-  const [payment, setPayment] = useState<"Card" | "Cash">("Card");
+  const [payment, setPayment] = useState<"Card" | "Cash" | "Credit">("Card");
+  const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  const [creditPaidAmount, setCreditPaidAmount] = useState("0.00");
   const [dialog, setDialog] = useState<"product" | "checkout" | "receipt" | "order" | "refund" | "delete-product" | "delete-order" | "adjustment" | "supplier" | "purchase" | "purchase-detail" | "purchase-return" | "expense" | "supplier-payment" | "expense-category" | "confirm-purchase-delete" | "confirm-purchase-cancel" | "confirm-supplier-delete" | "confirm-expense-delete" | "confirm-expense-category-delete" | "category" | "user" | "confirm-category-delete" | "confirm-user-delete" | null>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -668,12 +698,14 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     try {
       const baseRequests = [
         apiRequest<{ products: ApiProduct[] }>("/api/products"),
+        apiRequest<{ customers: ApiCustomer[] }>("/api/customers?limit=100"),
         apiRequest<{ categories: ApiCategory[] }>("/api/categories"),
         apiRequest<{ orders: ApiOrder[]; totalCount: number }>("/api/orders?limit=10&page=1"),
         apiRequest<{ settings: StoreSettings }>("/api/settings"),
       ] as const;
-      const [productBody, categoryBody, orderBody, settingsBody] = await Promise.all(baseRequests);
+      const [productBody, customerBody, categoryBody, orderBody, settingsBody] = await Promise.all(baseRequests);
       setProducts(productBody.products.map(fromApiProduct));
+      setCustomers(customerBody.customers);
       setProductCategories(categoryBody.categories.map((item) => ({
         id: item.id, name: item.name, productCount: item._count.products,
       })));
@@ -722,6 +754,19 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       setWorkspaceLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!databaseConnected || page !== "Sales") return;
+    let active = true;
+    apiRequest<{ customers: ApiCustomer[] }>("/api/customers?limit=100")
+      .then(({ customers: result }) => {
+        if (active) setCustomers(result);
+      })
+      .catch((error: unknown) => {
+        if (active) setWorkspaceError(error instanceof Error ? error.message : "Unable to load customers.");
+      });
+    return () => { active = false; };
+  }, [databaseConnected, page]);
 
   const loadUsersPage = useCallback(async () => {
     if (!databaseConnected || databaseRole !== "ADMIN") return;
@@ -838,7 +883,10 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     }
     router.push(pageRoutes[nextPage]);
     setMobileMenu(false);
-    if (nextPage === "Reports" && databaseConnected) void loadReportData(reportPeriod, reportFrom, reportTo);
+    if (nextPage === "Reports" && databaseConnected) {
+      if (reportKind === "Receivables") void loadReceivablesData();
+      else void loadReportData(reportPeriod, reportFrom, reportTo);
+    }
   }
 
   const loadReportData = useCallback(async (selectedPeriod: string, fromDate: string, toDate: string) => {
@@ -873,6 +921,25 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       setReportLoading(false);
     }
   }, [databaseConnected]);
+
+  const loadReceivablesData = useCallback(async () => {
+    if (!databaseConnected) return;
+    setReportLoading(true);
+    setReportError("");
+    try {
+      setReceivablesData(await apiRequest<ApiReceivables>("/api/reports/receivables"));
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : "Unable to load receivables report.");
+    } finally {
+      setReportLoading(false);
+    }
+  }, [databaseConnected]);
+
+  useEffect(() => {
+    if (page === "Reports" && reportKind === "Receivables" && databaseConnected) {
+      void loadReceivablesData();
+    }
+  }, [databaseConnected, loadReceivablesData, page, reportKind]);
 
   async function connectToDatabase(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1555,8 +1622,12 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          paymentMethod: payment.toUpperCase(),
+          paymentMethod: payment === "Credit" ? "CREDIT" : payment.toUpperCase(),
           discount,
+          ...(payment === "Credit" ? {
+            customerId: selectedCustomerId,
+            paidAmount: creditPaidAmount,
+          } : {}),
           items: cart.map(({ product, quantity }) => ({ productId: product.id, quantity })),
         }),
       });
@@ -1564,6 +1635,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       setSelectedOrder(order);
       setCart([]);
       setDiscount(0);
+      setSelectedCustomerId("");
+      setCreditPaidAmount("0.00");
       setDialog("receipt");
       const [orderBody, productBody] = await Promise.all([
         apiRequest<{ orders: ApiOrder[]; totalCount: number }>(`/api/orders?limit=10&page=${ordersPage}`),
@@ -1604,6 +1677,10 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         ? [["Invoice", "Supplier", "Date", "Status", "Payment status", "Total"], ...(reportData?.purchases ?? []).map((purchase) => [
           purchase.invoiceNumber, purchase.supplier, String(purchase.date), purchase.status, purchase.paymentStatus, String(purchase.total),
         ])]
+        : reportKind === "Receivables"
+          ? [["Customer", "Phone", "Balance"], ...(receivablesData?.customers ?? []).map((customer) => [
+            customer.name, customer.phone ?? "", String(customer.balance),
+          ])]
         : reportKind === "Supplier balances"
           ? [["Supplier", "Balance owed"], ...(reportData?.supplierBalances ?? []).map((supplier) => [supplier.name, String(supplier.balanceOwed)])]
           : reportKind === "Expenses"
@@ -1629,6 +1706,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     { name: "Sales", icon: ShoppingBag, section: "WORKSPACE" },
     { name: "Orders", icon: FileText, section: "WORKSPACE" },
     { name: "Products", icon: Package, section: "WORKSPACE" },
+    { name: "Customers", icon: Users, section: "WORKSPACE" },
     { name: "Categories", icon: Tag, section: "WORKSPACE" },
     { name: "Inventory", icon: Activity, section: "WORKSPACE" },
     { name: "Purchases", icon: ShoppingCart, section: "WORKSPACE" },
@@ -1642,9 +1720,9 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
 
   function renderNavigation(mobile = false) {
     const mobilePages: Record<AppRole, Page[]> = {
-      ADMIN: ["Dashboard", "Sales", "Products", "Reports", "Settings"],
-      MANAGER: ["Dashboard", "Sales", "Products", "Reports", "Expenses"],
-      CASHIER: ["Dashboard", "Sales", "Products", "Orders"],
+      ADMIN: ["Dashboard", "Sales", "Products", "Customers", "Reports", "Settings"],
+      MANAGER: ["Dashboard", "Sales", "Products", "Customers", "Reports", "Expenses"],
+      CASHIER: ["Dashboard", "Sales", "Products", "Customers", "Orders"],
     };
     const shown = mobile
       ? mobilePages[databaseRole ?? "ADMIN"].map((name) => allNavItems.find((item) => item.name === name)).filter((item): item is typeof allNavItems[number] => Boolean(item))
@@ -1669,7 +1747,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         <td><button className="order-link" onClick={() => { setSelectedOrder(order); setDialog("order"); }}>{order.id}</button></td>
         <td className="muted-cell">{order.date}</td>
         <td>{order.items.reduce((sum, item) => sum + item.quantity, 0)} items</td>
-        <td><span className="payment-chip">{order.payment === "Cash" ? <Banknote size={14} /> : <CreditCard size={14} />}{order.payment}</span></td>
+        <td><span className="payment-chip">{order.payment === "Cash" ? <Banknote size={14} /> : order.payment === "Card" ? <CreditCard size={14} /> : <Wallet size={14} />}{order.payment}</span></td>
         <td className="amount-cell">{money(order.total)}</td>
         <td><span className={`status-pill ${order.status === "Refunded" ? "status-muted" : ""}`}><span />{order.status}</span></td>
         <td><button className="icon-button tiny" aria-label={`View ${order.id}`} onClick={() => { setSelectedOrder(order); setDialog("order"); }}><Ellipsis size={17} /></button></td>
@@ -1765,7 +1843,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
               <div className="pos-product-grid">{visibleProducts.map((product, index) => <button className={`pos-product ${product.stock === 0 ? "pos-product-disabled" : ""}`} key={product.id} onClick={() => addToCart(product)} disabled={product.stock === 0}><span className={`pos-product-image thumb-${index % 4}`}>{product.emoji}<span className="add-product-icon"><Plus size={15} /></span></span><span className="pos-product-info"><strong>{product.name}</strong><small>{product.category} <span>·</span> {product.stock} in stock</small><b>{money(product.price)}</b></span></button>)}</div>
               {visibleProducts.length === 0 && <div className="empty-state"><Search size={24} /><strong>No products match</strong><span>Try a different name or category.</span></div>}
             </section>
-            <aside className="cart-panel"><div className="cart-heading"><div><p className="eyebrow">CURRENT SALE</p><h2>Order details</h2></div><span className="cart-count">{cart.reduce((sum, item) => sum + item.quantity, 0)} items</span></div><div className="customer-select"><span className="customer-avatar"><Users size={15} /></span><span><strong>Walk-in customer</strong><small>Guest checkout</small></span><ChevronDown size={15} /></div>
+            <aside className="cart-panel"><div className="cart-heading"><div><p className="eyebrow">CURRENT SALE</p><h2>Order details</h2></div><span className="cart-count">{cart.reduce((sum, item) => sum + item.quantity, 0)} items</span></div><label className="customer-select"><span className="customer-avatar"><Users size={15} /></span><span><strong>Customer</strong><small>Required for credit sales</small></span><select aria-label="Select customer for sale" value={selectedCustomerId} onChange={(event) => setSelectedCustomerId(event.target.value)}><option value="">Walk-in</option>{customers.filter((customer) => !customer.archived).map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}</select></label>
               <div className="cart-items">{cart.map(({ product, quantity }) => <div className="cart-item" key={product.id}><span className="cart-item-image">{product.emoji}</span><div className="cart-item-copy"><strong>{product.name}</strong><small>{money(product.price)} / {product.unit.toLowerCase()}</small><div className="quantity-control"><button aria-label={`Decrease ${product.name}`} onClick={() => updateQuantity(product.id, product.unit === "PIECE" ? -1 : -0.1)}><Minus size={12} /></button><input aria-label={`${product.name} quantity`} type="number" min={product.unit === "PIECE" ? "1" : "0.001"} step={product.unit === "PIECE" ? "1" : "0.001"} max={product.stock} value={cartQuantityDraft[product.id] ?? quantity} onChange={(event) => updateCartQuantityDraft(product.id, event.target.value)} onBlur={(event) => setCartQuantity(product.id, event.target.value)} /><button aria-label={`Increase ${product.name}`} onClick={() => updateQuantity(product.id, product.unit === "PIECE" ? 1 : 0.1)}><Plus size={12} /></button></div></div><div className="cart-item-total"><strong>{money(product.price * quantity)}</strong><button className="remove-item" onClick={() => setCart((current) => current.filter((line) => line.product.id !== product.id))}>Remove</button></div></div>)}
                 {cart.length === 0 && <div className="cart-empty"><span><ShoppingCart size={21} /></span><strong>Your cart is waiting</strong><p>Add a product to get started with this sale.</p></div>}
               </div>
@@ -1774,6 +1852,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
               <button className="button button-accent checkout-button" disabled={cart.length === 0 || processingSale} onClick={() => setDialog("checkout")}>Continue to payment <ChevronRight size={17} /></button><p className="secure-note"><Check size={13} /> Secure checkout · Inventory updates automatically</p>
             </aside></div>
           </div>}
+
+          {page === "Customers" && <CustomerWorkspace role={databaseRole ?? "ADMIN"} currency={storeSettings.currency} />}
 
           {page === "Products" && <div className="products-page">
             <SectionTitle eyebrow="INVENTORY" title="Your products" action={databaseRole === "CASHIER" ? undefined : <button className="button button-accent" onClick={() => startProductEdit(null)}><Plus size={16} />Add product</button>} />
@@ -1839,8 +1919,9 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
           {page === "Reports" && <div className="reports-page">
             <div className="print-brand">{storeSettings.logoUrl ? <Image src="/logo" alt={storeSettings.businessName} width={190} height={58} unoptimized /> : <strong>{storeSettings.businessName}</strong>}<span>{storeSettings.address}{storeSettings.phone ? ` · ${storeSettings.phone}` : ""}</span></div>
             <SectionTitle eyebrow="INSIGHTS & ANALYTICS" title="Reports" action={<button className="button button-outline" onClick={() => window.print()}><Printer size={15} />Export PDF</button>} />
-            <div className="report-filter-bar"><span><CalendarDays size={16} />Report period</span><div className="report-periods">{["Today", "7 days", "30 days", "Custom"].map((item) => <button key={item} className={reportPeriod === item ? "report-period active" : "report-period"} onClick={() => { setReportPeriod(item); if (databaseConnected) void loadReportData(item, reportFrom, reportTo); }}>{item}</button>)}</div>{reportPeriod === "Custom" && <div className="custom-date-range"><label>From<input type="date" value={reportFrom} onChange={(event) => { const value = event.target.value; setReportFrom(value); if (databaseConnected) void loadReportData("Custom", value, reportTo); }} /></label><label>To<input type="date" value={reportTo} onChange={(event) => { const value = event.target.value; setReportTo(value); if (databaseConnected) void loadReportData("Custom", reportFrom, value); }} /></label></div>}<button className="button button-accent report-export" onClick={exportReportCsv}><Download size={15} />Export CSV</button></div>
-            <div className="report-kind-tabs" role="tablist" aria-label="Report type">{["Sales", "Purchases", "Supplier balances", "Expenses", "Stock valuation", "Profit & Loss"].map((item) => <button key={item} role="tab" aria-selected={reportKind === item} className={reportKind === item ? "report-kind-tab active" : "report-kind-tab"} onClick={() => setReportKind(item)}>{item}</button>)}</div>
+            {reportKind !== "Receivables" && <div className="report-filter-bar"><span><CalendarDays size={16} />Report period</span><div className="report-periods">{["Today", "7 days", "30 days", "Custom"].map((item) => <button key={item} className={reportPeriod === item ? "report-period active" : "report-period"} onClick={() => { setReportPeriod(item); if (databaseConnected) void loadReportData(item, reportFrom, reportTo); }}>{item}</button>)}</div>{reportPeriod === "Custom" && <div className="custom-date-range"><label>From<input type="date" value={reportFrom} onChange={(event) => { const value = event.target.value; setReportFrom(value); if (databaseConnected) void loadReportData("Custom", value, reportTo); }} /></label><label>To<input type="date" value={reportTo} onChange={(event) => { const value = event.target.value; setReportTo(value); if (databaseConnected) void loadReportData("Custom", reportFrom, value); }} /></label></div>}<button className="button button-accent report-export" onClick={exportReportCsv}><Download size={15} />Export CSV</button></div>}
+            {reportKind === "Receivables" && <div className="report-filter-bar"><span><CalendarDays size={16} />Current balances</span><button className="button button-accent report-export" onClick={exportReportCsv}><Download size={15} />Export CSV</button></div>}
+            <div className="report-kind-tabs" role="tablist" aria-label="Report type">{["Sales", "Purchases", "Supplier balances", "Receivables", "Expenses", "Stock valuation", "Profit & Loss"].map((item) => <button key={item} role="tab" aria-selected={reportKind === item} className={reportKind === item ? "report-kind-tab active" : "report-kind-tab"} onClick={() => setReportKind(item)}>{item}</button>)}</div>
             {reportError && <p className="report-error" role="alert">{reportError}</p>}
             {reportLoading && <div className="loading-banner"><span />Updating report data…</div>}
             {reportKind === "Sales" && <>
@@ -1852,6 +1933,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             </>}
             {reportKind === "Purchases" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">PROCUREMENT</p><h2>Purchase report</h2></div><strong>{money(reportData?.summary.purchases ?? 0)} total</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>INVOICE</th><th>DATE</th><th>SUPPLIER</th><th>STATUS</th><th>PAYMENT</th><th>TOTAL</th></tr></thead><tbody>{(reportData?.purchases ?? []).map((purchase) => <tr key={purchase.invoiceNumber}><td>{purchase.invoiceNumber}</td><td>{purchase.date}</td><td>{purchase.supplier}</td><td>{purchase.status}</td><td>{purchase.paymentStatus}</td><td className="amount-cell">{money(purchase.total)}</td></tr>)}</tbody></table>{!reportData?.purchases.length && <div className="empty-state"><ShoppingCart size={22} /><strong>No purchases in this period</strong></div>}</div></section>}
             {reportKind === "Supplier balances" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">PAYABLES</p><h2>Supplier balances</h2></div><strong>{money((reportData?.supplierBalances ?? []).reduce((sum, supplier) => sum + supplier.balanceOwed, 0))} outstanding</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>SUPPLIER</th><th>OPEN BALANCE</th></tr></thead><tbody>{(reportData?.supplierBalances ?? []).map((supplier) => <tr key={supplier.id}><td>{supplier.name}</td><td className="amount-cell">{money(supplier.balanceOwed)}</td></tr>)}</tbody></table></div></section>}
+            {reportKind === "Receivables" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">CUSTOMER ACCOUNTS</p><h2>Receivables report</h2></div><strong>{money(Number(receivablesData?.totalReceivable ?? 0))} due</strong></div><div className="order-summary-cards receivables-summary"><div className="order-summary-card"><span><small>Total due</small><strong>{money(Number(receivablesData?.totalReceivable ?? 0))}</strong></span></div><div className="order-summary-card"><span><small>Customer advances</small><strong>{money(Number(receivablesData?.totalAdvance ?? 0))}</strong></span></div></div><div className="table-scroll"><table className="data-table"><thead><tr><th>CUSTOMER</th><th>PHONE</th><th>ACCOUNT</th><th>BALANCE</th></tr></thead><tbody>{(receivablesData?.customers ?? []).map((customer) => <tr key={customer.id}><td>{customer.name}</td><td>{customer.phone || "—"}</td><td>{Number(customer.balance) > 0 ? "Due" : "Advance"}</td><td className="amount-cell">{money(Math.abs(Number(customer.balance)))}</td></tr>)}</tbody></table>{!receivablesData?.customers.length && !reportLoading && <div className="empty-state"><Users size={22} /><strong>No outstanding customer balances</strong><span>Credit balances and advances will appear here.</span></div>}</div></section>}
             {reportKind === "Expenses" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">OPERATING COSTS</p><h2>Expense report</h2></div><strong>{money(reportData?.summary.expenseTotal ?? 0)} total</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>DATE</th><th>CATEGORY</th><th>DESCRIPTION</th><th>AMOUNT</th></tr></thead><tbody>{(reportData?.expenses ?? []).map((expense) => <tr key={expense.id}><td>{expense.date}</td><td>{expense.category}</td><td>{expense.description}</td><td className="amount-cell">{money(expense.amount)}</td></tr>)}</tbody></table></div></section>}
             {reportKind === "Stock valuation" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">CURRENT INVENTORY</p><h2>Stock valuation</h2></div><strong>{money(reportData?.summary.stockValue ?? 0)} total value</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>PRODUCT</th><th>SKU</th><th>CATEGORY</th><th>QUANTITY</th><th>UNIT COST</th><th>VALUE</th></tr></thead><tbody>{(reportData?.stockValuation ?? []).map((product) => <tr key={product.id}><td>{product.name}</td><td>{product.sku}</td><td>{product.category}</td><td>{product.quantity}</td><td>{money(product.unitCost)}</td><td className="amount-cell">{money(product.value)}</td></tr>)}</tbody></table></div></section>}
             {reportKind === "Profit & Loss" && <div className="report-stats pnl-stats"><div className="report-stat"><span>Revenue</span><strong>{money(reportData?.summary.grossRevenue ?? 0)}</strong></div><div className="report-stat"><span>Cost of goods</span><strong>{money(reportData?.summary.costOfGoods ?? 0)}</strong></div><div className="report-stat"><span>Operating expenses</span><strong>{money(reportData?.summary.expenseTotal ?? 0)}</strong></div><div className="report-stat pnl-total"><span>Net profit</span><strong>{money(reportData?.summary.netProfit ?? 0)}</strong><small>Revenue less cost of goods and expenses</small></div></div>}
@@ -1895,8 +1977,22 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         <form className="product-form" onSubmit={saveUser}><label>Name<input autoFocus required value={userName} onChange={(event) => setUserName(event.target.value)} /></label><label>Email<input type="email" autoComplete="email" required value={userEmail} onChange={(event) => setUserEmail(event.target.value)} /></label><label>{editingUser ? "New password (leave blank to keep current)" : "Password"}<input type="password" autoComplete="new-password" required={!editingUser} minLength={12} value={userPassword} onChange={(event) => setUserPassword(event.target.value)} /></label><label>Role<select value={userRole} onChange={(event) => setUserRole(event.target.value as AppRole)}><option value="ADMIN">Admin</option><option value="MANAGER">Manager</option><option value="CASHIER">Cashier</option></select></label>{formError && <p className="form-error" role="alert">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">{editingUser ? "Save changes" : "Create user"}</button></div></form>
       </Modal>}
       {dialog === "confirm-user-delete" && userDeleteTarget && <Modal title="Delete this user?" onClose={() => setDialog(null)}><p className="confirm-copy">Delete <strong>{userDeleteTarget.name}</strong>? Users with order, inventory, or expense activity cannot be removed.</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog(null)}>Keep user</button><button className="button button-danger" onClick={() => deleteUser(userDeleteTarget)}>Delete user</button></div></Modal>}
-      {dialog === "checkout" && <Modal title="Complete your sale" onClose={() => setDialog(null)}><div className="checkout-modal-total"><span>Total due</span><strong>{money(cartTotal)}</strong></div><p className="modal-label">Choose a payment method</p><div className="payment-options"><button className={payment === "Card" ? "payment-option selected" : "payment-option"} onClick={() => setPayment("Card")}><CreditCard size={20} /><strong>Card</strong><small>Credit or debit</small>{payment === "Card" && <Check size={15} className="payment-check" />}</button><button className={payment === "Cash" ? "payment-option selected" : "payment-option"} onClick={() => setPayment("Cash")}><Banknote size={20} /><strong>Cash</strong><small>In-person payment</small>{payment === "Cash" && <Check size={15} className="payment-check" />}</button></div><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog(null)}>Back to order</button><button className="button button-accent" disabled={processingSale} onClick={completeCheckout}>{processingSale ? "Processing…" : `Charge ${money(cartTotal)}`} <ChevronRight size={16} /></button></div></Modal>}
-      {dialog === "receipt" && selectedOrder && <Modal title="Sale complete" onClose={() => setDialog(null)} printable><div className="receipt-success receipt-screen-only"><span><Check size={22} /></span><strong>Payment received</strong><small>{selectedOrder.id} · {selectedOrder.date}</small></div><ReceiptDocument order={selectedOrder} settings={storeSettings} money={money} /><div className="modal-actions receipt-screen-only"><button className="button button-outline" onClick={() => window.print()}><Printer size={15} />Print receipt</button><button className="button button-accent" onClick={() => setDialog(null)}>Done <Check size={15} /></button></div></Modal>}
+      {dialog === "checkout" && <Modal title="Complete your sale" onClose={() => setDialog(null)}>
+        <div className="checkout-modal-total"><span>Total due</span><strong>{money(cartTotal)}</strong></div>
+        <p className="modal-label">Choose a payment method</p>
+        <div className="payment-options">
+          <button className={payment === "Card" ? "payment-option selected" : "payment-option"} onClick={() => setPayment("Card")}><CreditCard size={20} /><strong>Card</strong><small>Bank card</small>{payment === "Card" && <Check size={15} className="payment-check" />}</button>
+          <button className={payment === "Cash" ? "payment-option selected" : "payment-option"} onClick={() => setPayment("Cash")}><Banknote size={20} /><strong>Cash</strong><small>In-person payment</small>{payment === "Cash" && <Check size={15} className="payment-check" />}</button>
+          <button className={payment === "Credit" ? "payment-option selected" : "payment-option"} onClick={() => setPayment("Credit")}><Wallet size={20} /><strong>Credit</strong><small>Customer account</small>{payment === "Credit" && <Check size={15} className="payment-check" />}</button>
+        </div>
+        {payment === "Credit" && <div className="credit-sale-fields">
+          {!selectedCustomerId && <p className="form-error" role="alert">Select a customer in the order details before saving a credit sale.</p>}
+          <label>Amount received now<input type="number" min="0" step="0.01" value={creditPaidAmount} onChange={(event) => setCreditPaidAmount(event.target.value)} /></label>
+          <small>Any unpaid amount is added to the customer ledger. An overpayment is recorded as an advance.</small>
+        </div>}
+        <div className="modal-actions"><button className="button button-outline" onClick={() => setDialog(null)}>Back to order</button><button className="button button-accent" disabled={processingSale || (payment === "Credit" && !selectedCustomerId)} onClick={completeCheckout}>{processingSale ? "Processing…" : payment === "Credit" ? "Save credit sale" : `Charge ${money(cartTotal)}`} <ChevronRight size={16} /></button></div>
+      </Modal>}
+      {dialog === "receipt" && selectedOrder && <Modal title="Sale complete" onClose={() => setDialog(null)} printable><div className="receipt-success receipt-screen-only"><span><Check size={22} /></span><strong>{selectedOrder.payment === "Credit" ? "Credit sale recorded" : "Payment received"}</strong><small>{selectedOrder.id} · {selectedOrder.date}</small></div><ReceiptDocument order={selectedOrder} settings={storeSettings} money={money} /><div className="modal-actions receipt-screen-only"><button className="button button-outline" onClick={() => window.print()}><Printer size={15} />Print receipt</button><button className="button button-accent" onClick={() => setDialog(null)}>Done <Check size={15} /></button></div></Modal>}
       {dialog === "order" && selectedOrder && <Modal title={`Order ${selectedOrder.id}`} onClose={() => setDialog(null)} printable><ReceiptDocument order={selectedOrder} settings={storeSettings} money={money} /><div className="modal-actions receipt-screen-only"><button className="button button-outline" onClick={() => window.print()}><Printer size={15} />Print receipt</button>{databaseRole === "ADMIN" && <button className="button button-danger" onClick={() => setDialog("delete-order")}>Delete order</button>}{databaseRole !== "CASHIER" && selectedOrder.status === "Completed" && <button className="button button-danger" onClick={() => setDialog("refund")}>Refund order</button>}</div></Modal>}
       {dialog === "refund" && selectedOrder && <Modal title="Refund this order?" onClose={() => setDialog("order")}><p className="confirm-copy">This will mark <strong>{selectedOrder.id}</strong> as refunded and return the sold items to your inventory. This action can’t be undone.</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog("order")}>Keep order</button><button className="button button-danger" onClick={() => refundOrder(selectedOrder)}>Confirm refund</button></div></Modal>}
       {dialog === "delete-product" && editingProduct && <Modal title="Delete this product?" onClose={() => setDialog(null)}><p className="confirm-copy">Remove <strong>{editingProduct.name}</strong> from your catalog? This product won’t be available for new sales.</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog(null)}>Keep product</button><button className="button button-danger" onClick={() => deleteProduct(editingProduct)}>Delete product</button></div></Modal>}

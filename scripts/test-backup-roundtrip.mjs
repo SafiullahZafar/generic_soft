@@ -88,6 +88,21 @@ async function createRoundTripFixture(prisma) {
         updatedAt: nextTimestamp,
       },
     });
+    const customer = await transaction.customer.create({
+      data: {
+        name: "ٹیسٹ گاہک",
+        phone: "03001234567",
+        createdAt: timestamp,
+        updatedAt: nextTimestamp,
+      },
+    });
+    await transaction.customerAlias.create({
+      data: {
+        customerId: customer.id,
+        alias: "گاہک علی",
+        normalizedAlias: "گاہک علی",
+      },
+    });
     const category = await transaction.category.create({
       data: { name: "اردو زمرہ", createdAt: timestamp, updatedAt: nextTimestamp },
     });
@@ -107,11 +122,19 @@ async function createRoundTripFixture(prisma) {
         updatedAt: nextTimestamp,
       },
     });
+    await transaction.productAlias.create({
+      data: {
+        productId: product.id,
+        alias: "اردو شے متبادل",
+        normalizedAlias: "اردو شے متبادل",
+      },
+    });
     const order = await transaction.order.create({
       data: {
         orderNumber: "ROUNDTRIP-ORDER",
         userId: user.id,
         paymentMethod: "CASH",
+        paidAmount: "7.83",
         subtotal: "7.25",
         discount: "0.00",
         tax: "0.58",
@@ -175,6 +198,26 @@ async function createRoundTripFixture(prisma) {
         createdAt: nextTimestamp,
       },
     });
+    const customerPayment = await transaction.customerPayment.create({
+      data: {
+        customerId: customer.id,
+        amount: "1.23",
+        method: "CASH",
+        note: "اردو ادائیگی",
+        createdById: user.id,
+        createdAt: timestamp,
+      },
+    });
+    await transaction.ledgerEntry.create({
+      data: {
+        customerId: customer.id,
+        type: "PAYMENT",
+        amount: "-1.23",
+        paymentId: customerPayment.id,
+        createdById: user.id,
+        createdAt: nextTimestamp,
+      },
+    });
     await transaction.stockMovement.create({
       data: {
         productId: product.id,
@@ -188,6 +231,13 @@ async function createRoundTripFixture(prisma) {
     });
     const expenseCategory = await transaction.expenseCategory.create({
       data: { name: "اردو خرچ", isSystem: false, createdAt: timestamp, updatedAt: nextTimestamp },
+    });
+    await transaction.expenseCategoryAlias.create({
+      data: {
+        categoryId: expenseCategory.id,
+        alias: "اردو خرچ متبادل",
+        normalizedAlias: "اردو خرچ متبادل",
+      },
     });
     const recurring = await transaction.recurringExpense.create({
       data: {
@@ -234,6 +284,9 @@ async function createRoundTripFixture(prisma) {
 
 async function restoreTables(prisma, tables) {
   await prisma.$transaction(async (transaction) => {
+    await transaction.expenseCategory.deleteMany({
+      where: { name: "General", isSystem: true },
+    });
     for (const [, modelName] of backupModels) {
       if (await transaction[modelName].count() !== 0) {
         throw new Error("Backup round-trip target was not empty after reset.");
