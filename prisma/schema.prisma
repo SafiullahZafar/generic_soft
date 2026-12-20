@@ -108,6 +108,7 @@ model Order {
   user          User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
   paymentMethod PaymentMethod
   status        OrderStatus   @default(COMPLETED)
+  refundedAt    DateTime?
   subtotal      Decimal       @db.Decimal(10, 2)
   discount      Decimal       @default(0) @db.Decimal(10, 2)
   tax           Decimal       @db.Decimal(10, 2)
@@ -118,6 +119,7 @@ model Order {
 
   @@index([createdAt])
   @@index([status, createdAt])
+  @@index([refundedAt])
   @@map("orders")
 }
 
@@ -273,7 +275,7 @@ model RecurringExpense {
 
 model StoreSettings {
   id           Int      @id @default(1)
-  businessName String   @default("Northstar Goods")
+  businessName String   @default("")
   address      String?  @db.Text
   phone        String?
   currency     String   @default("USD")

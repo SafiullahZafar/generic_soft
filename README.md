@@ -1,6 +1,28 @@
-# Northstar POS
+# Point of Sale
 
-A responsive point-of-sale and store-operations app built with Next.js App Router, TypeScript, Tailwind CSS, Recharts, Prisma, and MySQL. The disconnected preview includes sample data; connected operations are persisted through the app's REST API.
+A responsive point-of-sale and store-operations app built with Next.js App Router, TypeScript, Tailwind CSS, Recharts, Prisma, and MySQL. Business data is loaded from MySQL; the app does not show demo data when disconnected.
+
+## App routes
+
+Each sidebar module has a direct URL and its own App Router `page.tsx` entry:
+
+| Page | Route |
+| --- | --- |
+| Sign in | `/login` |
+| Dashboard | `/dashboard` |
+| Sales | `/sales` |
+| Products | `/products` |
+| Categories | `/categories` |
+| Orders | `/orders` |
+| Inventory | `/inventory` |
+| Purchases | `/purchases` |
+| Suppliers | `/suppliers` |
+| Expenses | `/expenses` |
+| Reports | `/reports` |
+| Settings | `/settings` |
+| Users | `/users` |
+
+The root route (`/`) sends signed-out visitors to `/login` and signed-in users to `/dashboard`. Role restrictions apply to direct navigation as well as the sidebar.
 
 ## Requirements
 
@@ -21,7 +43,7 @@ A responsive point-of-sale and store-operations app built with Next.js App Route
    CREATE DATABASE pos_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
    ```
 
-3. Copy `.env.example` to `.env`. Set `DATABASE_URL` to your MySQL connection string, replace `AUTH_SECRET` with a unique random value of at least 32 characters, and change all seed passwords. The example URL is:
+3. Copy `.env.example` to `.env`. Set `DATABASE_URL` to your MySQL connection string, `AUTH_SECRET` to a unique random value of at least 32 characters, and each seed password to a unique value of at least 12 characters. The example URL is:
 
    ```text
    mysql://user:password@localhost:3306/pos_db
@@ -41,9 +63,7 @@ A responsive point-of-sale and store-operations app built with Next.js App Route
    npm run dev
    ```
 
-The seed creates `admin@northstar.local`, `manager@northstar.local`, and `cashier@northstar.local`. Their passwords are configured by `SEED_ADMIN_PASSWORD`, `SEED_MANAGER_PASSWORD`, and `SEED_CASHIER_PASSWORD`. The `.env.example` values are for local development only and must be changed before deployment.
-
-Open **Settings** and connect with one of the seeded accounts to load database-backed data. The interface remains available with demo data while disconnected.
+The seed creates `admin@northstar.local`, `manager@northstar.local`, and `cashier@northstar.local`, using the corresponding password values from `.env`. Seeding stops with an error if any password is missing or shorter than 12 characters. These sample accounts and sample records are for local development; change or remove them before deployment.
 
 ## Features
 
@@ -84,7 +104,8 @@ All business endpoints require the HTTP-only session cookie created by login. In
 | `/api/suppliers`, `/api/suppliers/:id`, `/api/suppliers/:id/payments` | Supplier records and payments |
 | `/api/purchases`, `/api/purchases/:id`, `/api/purchases/:id/receive`, `/api/purchases/:id/return`, `/api/purchases/:id/cancel` | Purchase lifecycle and stock receiving/returns |
 | `/api/expenses`, `/api/expenses/:id`, `/api/expense-categories` | Expenses, recurring entries, and categories |
-| `/api/settings` | Admin-only business settings |
+| `/api/settings` | Authenticated business settings; only Admin can update them |
+| `/logo` | Public image response for the saved business logo |
 | `/api/reports?from=...&to=...` | Sales, purchasing, supplier, expense, valuation, and P&L data |
 
 Sales, purchase receiving, stock adjustments, refunds, and purchase returns use Prisma transactions so related stock and financial records succeed or roll back together. The schema and sample data are in `prisma/schema.prisma` and `prisma/seed.ts`. Tailwind v4 defines the single accent token in `src/app/globals.css`.

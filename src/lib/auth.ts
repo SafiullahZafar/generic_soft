@@ -1,5 +1,6 @@
 import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
+import { prisma } from "@/lib/prisma";
 
 const cookieName = "northstar_session";
 const sessionDuration = 60 * 60 * 12;
@@ -40,22 +41,23 @@ export async function getSession() {
   const cookieStore = await cookies();
   const token = cookieStore.get(cookieName)?.value;
   if (!token) return null;
+  let userId: string;
   try {
     const { payload } = await jwtVerify(token, secretKey());
-    if (typeof payload.sub !== "string" || (payload.role !== "ADMIN" && payload.role !== "MANAGER" && payload.role !== "CASHIER")) return null;
-    return { userId: payload.sub, role: payload.role };
+    if (typeof payload.sub !== "string") return null;
+    userId = payload.sub;
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("AUTH_SECRET")) throw error;
     return null;
   }
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, name: true, role: true } });
+  if (!user) return null;
+  return { userId: user.id, name: user.name, role: user.role };
 }
 
 export async function requireRole(roles: AppRole[]) {
   const session = await getSession();
   if (!session) return { error: Response.json({ error: "Authentication required." }, { status: 401 }) };
-  if (session.role !== "ADMIN" && session.role !== "MANAGER" && session.role !== "CASHIER") {
-    return { error: Response.json({ error: "You do not have permission to do that." }, { status: 403 }) };
-  }
   if (!roles.includes(session.role)) return { error: Response.json({ error: "You do not have permission to do that." }, { status: 403 }) };
   return { session };
 }

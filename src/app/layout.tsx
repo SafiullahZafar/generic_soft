@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Northstar POS — Retail, made simple",
-  description: "A thoughtful point-of-sale workspace for independent retail.",
+  title: "Point of Sale",
+  description: "Point-of-sale workspace.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

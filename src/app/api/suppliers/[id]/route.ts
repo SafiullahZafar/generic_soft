@@ -29,8 +29,16 @@ export async function DELETE(_request: Request, context: RouteContext) {
   try {
     const id = parseId((await context.params).id);
     if (!id) return Response.json({ error: "Invalid supplier id." }, { status: 400 });
-    const supplier = await prisma.supplier.update({ where: { id, isActive: true }, data: { isActive: false } });
-    return Response.json({ supplier });
+    const supplier = await prisma.supplier.findUnique({
+      where: { id, isActive: true },
+      include: { _count: { select: { purchases: true, payments: true } } },
+    });
+    if (!supplier) return Response.json({ error: "Supplier not found." }, { status: 404 });
+    if (supplier._count.purchases || supplier._count.payments || Number(supplier.balanceOwed) !== 0) {
+      return Response.json({ error: "This supplier has purchase, payment, or balance history and cannot be deleted." }, { status: 409 });
+    }
+    await prisma.supplier.delete({ where: { id } });
+    return Response.json({ ok: true });
   } catch (error) {
     return errorResponse(error);
   }

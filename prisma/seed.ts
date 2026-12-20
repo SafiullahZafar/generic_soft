@@ -22,10 +22,18 @@ const suppliers = [
 
 const expenseCategoryNames = ["Rent", "Salaries", "Electricity", "Internet", "Transport", "Maintenance", "Other"];
 
+function requiredSeedPassword(name: string) {
+  const password = process.env[name];
+  if (!password || password.length < 12) {
+    throw new Error(`${name} must be set to a password of at least 12 characters before seeding.`);
+  }
+  return password;
+}
+
 async function main() {
-  const adminPassword = process.env.SEED_ADMIN_PASSWORD ?? "NorthstarAdmin!2026";
-  const managerPassword = process.env.SEED_MANAGER_PASSWORD ?? "NorthstarManager!2026";
-  const cashierPassword = process.env.SEED_CASHIER_PASSWORD ?? "NorthstarCashier!2026";
+  const adminPassword = requiredSeedPassword("SEED_ADMIN_PASSWORD");
+  const managerPassword = requiredSeedPassword("SEED_MANAGER_PASSWORD");
+  const cashierPassword = requiredSeedPassword("SEED_CASHIER_PASSWORD");
   const categories = Array.from(new Set(products.map((product) => product.category)));
   for (const name of categories) {
     await prisma.category.upsert({ where: { name }, create: { name }, update: {} });

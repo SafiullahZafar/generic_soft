@@ -13,7 +13,8 @@ export async function POST(_request: Request, context: RouteContext) {
       const existing = await transaction.order.findUnique({ where: { id }, include: { items: true } });
       if (!existing) throw new Error("Order not found.");
       if (existing.status !== "COMPLETED") throw new Error("Only completed orders can be refunded.");
-      const updated = await transaction.order.updateMany({ where: { id, status: "COMPLETED" }, data: { status: "REFUNDED" } });
+      const refundedAt = new Date();
+      const updated = await transaction.order.updateMany({ where: { id, status: "COMPLETED" }, data: { status: "REFUNDED", refundedAt } });
       if (updated.count !== 1) throw new Error("Order status changed. Refresh and try again.");
       for (const item of existing.items) {
         await transaction.product.update({ where: { id: item.productId }, data: { stock: { increment: item.quantity } } });

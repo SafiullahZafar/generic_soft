@@ -8,7 +8,7 @@ export async function GET() {
   try {
     const settings = await prisma.storeSettings.upsert({
       where: { id: 1 },
-      create: { id: 1, businessName: "Northstar Goods" },
+      create: { id: 1, businessName: "" },
       update: {},
     });
     return Response.json({ settings });

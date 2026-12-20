@@ -36,8 +36,16 @@ export async function DELETE(_request: Request, context: RouteContext) {
     const { id } = await context.params;
     const productId = Number(id);
     if (!Number.isInteger(productId) || productId <= 0) return Response.json({ error: "Invalid product id." }, { status: 400 });
-    const product = await prisma.product.update({ where: { id: productId }, data: { isActive: false } });
-    return Response.json({ product });
+    const product = await prisma.product.findUnique({
+      where: { id: productId },
+      include: { _count: { select: { orderItems: true, purchaseItems: true, stockMovements: true } } },
+    });
+    if (!product) return Response.json({ error: "Product not found." }, { status: 404 });
+    if (product._count.orderItems || product._count.purchaseItems || product._count.stockMovements) {
+      return Response.json({ error: "This product has order, purchase, or stock history and cannot be deleted." }, { status: 409 });
+    }
+    await prisma.product.delete({ where: { id: productId } });
+    return Response.json({ ok: true });
   } catch (error) {
     return errorResponse(error);
   }

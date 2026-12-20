@@ -12,6 +12,17 @@ export const productInput = z.object({
   category: z.string().trim().min(1).max(80),
 });
 
+export const productCategoryInput = z.object({
+  name: z.string().trim().min(1).max(80),
+});
+
+export const userInput = z.object({
+  name: z.string().trim().min(1).max(160),
+  email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()),
+  password: z.string().min(12).max(200),
+  role: z.enum(["ADMIN", "MANAGER", "CASHIER"]),
+});
+
 export const saleInput = z.object({
   paymentMethod: z.enum(["CASH", "CARD"]),
   discount: z.coerce.number().finite().nonnegative().default(0),
@@ -88,6 +99,8 @@ export const expenseCategoryInput = z.object({
   name: z.string().trim().min(1).max(80),
 });
 
+export const logoDataUrlPattern = /^data:(image\/(?:png|jpeg|webp|gif|avif));base64,([A-Za-z0-9+/]+={0,2})$/i;
+
 export const settingsInput = z.object({
   businessName: z.string().trim().min(1).max(160),
   address: z.string().trim().max(2000).optional().nullable(),
@@ -96,14 +109,20 @@ export const settingsInput = z.object({
   taxRate: z.coerce.number().finite().min(0).max(100),
   logoUrl: z.string().max(2_500_000).optional().nullable(),
 }).superRefine((settings, context) => {
-  if (settings.logoUrl && !settings.logoUrl.startsWith("data:image/")) {
-    context.addIssue({ code: "custom", path: ["logoUrl"], message: "Logo must be an uploaded image." });
+  if (settings.logoUrl && !logoDataUrlPattern.test(settings.logoUrl)) {
+    context.addIssue({ code: "custom", path: ["logoUrl"], message: "Logo must be a PNG, JPEG, WebP, GIF, or AVIF image." });
   }
 });
 
 export function errorResponse(error: unknown) {
   if (error instanceof z.ZodError) {
     return Response.json({ error: "Invalid input.", details: error.flatten() }, { status: 400 });
+  }
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = error.code;
+    if (code === "P2002") return Response.json({ error: "A record with that unique value already exists." }, { status: 409 });
+    if (code === "P2003") return Response.json({ error: "This record is in use and cannot be changed or deleted." }, { status: 409 });
+    if (code === "P2025") return Response.json({ error: "The requested record was not found." }, { status: 404 });
   }
   console.error(error);
   return Response.json({ error: "An unexpected server error occurred." }, { status: 500 });

@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { errorResponse, productInput } from "@/lib/validation";
 
 export async function GET(request: Request) {
-  const authorization = await requireRole(["ADMIN", "CASHIER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
   if (authorization.error) return authorization.error;
   const { searchParams } = new URL(request.url);
   const search = searchParams.get("search")?.trim();

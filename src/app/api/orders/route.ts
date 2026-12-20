@@ -2,25 +2,39 @@ import { randomUUID } from "node:crypto";
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, saleInput } from "@/lib/validation";
+import type { Prisma } from "@prisma/client";
 
 export async function GET(request: Request) {
-  const authorization = await requireRole(["ADMIN", "CASHIER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
   if (authorization.error) return authorization.error;
   const { searchParams } = new URL(request.url);
   const limit = Math.min(100, Math.max(1, Number(searchParams.get("limit")) || 50));
+  const page = Math.max(1, Number(searchParams.get("page")) || 1);
+  const search = searchParams.get("search")?.trim();
+  const status = searchParams.get("status");
+  const where: Prisma.OrderWhereInput = {};
+  if (status === "COMPLETED" || status === "REFUNDED") where.status = status;
+  if (search) {
+    where.OR = [
+      { orderNumber: { contains: search } },
+      { items: { some: { productName: { contains: search } } } },
+    ];
+  }
   const [orders, totalCount] = await Promise.all([
     prisma.order.findMany({
+      where,
+      skip: (page - 1) * limit,
       take: limit,
       orderBy: { createdAt: "desc" },
       include: { items: true, user: { select: { id: true, name: true, email: true } } },
     }),
-    prisma.order.count(),
+    prisma.order.count({ where }),
   ]);
   return Response.json({ orders, totalCount });
 }
 
 export async function POST(request: Request) {
-  const authorization = await requireRole(["ADMIN", "CASHIER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
   if (authorization.error) return authorization.error;
   try {
     const input = saleInput.parse(await request.json());
