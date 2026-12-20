@@ -34,7 +34,7 @@ export async function DELETE(_request: Request, context: RouteContext) {
       include: { _count: { select: { purchases: true, payments: true } } },
     });
     if (!supplier) return Response.json({ error: "Supplier not found." }, { status: 404 });
-    if (supplier._count.purchases || supplier._count.payments || Number(supplier.balanceOwed) !== 0) {
+    if (supplier._count.purchases || supplier._count.payments || !supplier.balanceOwed.isZero()) {
       return Response.json({ error: "This supplier has purchase, payment, or balance history and cannot be deleted." }, { status: 409 });
     }
     await prisma.supplier.delete({ where: { id } });

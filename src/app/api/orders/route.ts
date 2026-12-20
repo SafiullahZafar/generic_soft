@@ -3,6 +3,7 @@ import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, saleInput } from "@/lib/validation";
 import type { Prisma } from "@prisma/client";
+import { calculateOrderTotals, quantity } from "@/server/services/decimal-math";
 
 export async function GET(request: Request) {
   const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
@@ -45,18 +46,16 @@ export async function POST(request: Request) {
       if (products.length !== input.items.length) throw new Error("One or more products are unavailable.");
 
       const productMap = new Map(products.map((product) => [product.id, product]));
-      let subtotal = 0;
       for (const item of input.items) {
         const product = productMap.get(item.productId);
-        if (!product || product.stock < item.quantity) throw new Error(`Not enough stock for ${product?.name ?? "a selected product"}.`);
-        subtotal += Number(product.price) * item.quantity;
+        if (!product || product.stock.lt(item.quantity)) throw new Error(`Not enough stock for ${product?.name ?? "a selected product"}.`);
+        if (product.unit === "PIECE" && !item.quantity.isInteger()) throw new Error(`Quantity for ${product.name} must be a whole number.`);
       }
-      if (input.discount > subtotal) throw new Error("Discount cannot exceed the sale subtotal.");
-      const taxableAmount = subtotal - input.discount;
       const settings = await transaction.storeSettings.findUnique({ where: { id: 1 }, select: { taxRate: true } });
-      const taxRate = Number(settings?.taxRate ?? 8) / 100;
-      const tax = Math.round(taxableAmount * taxRate * 100) / 100;
-      const total = taxableAmount + tax;
+      const finalTotals = calculateOrderTotals(input.items.map((item) => {
+        const product = productMap.get(item.productId)!;
+        return { unitPrice: product.price, quantity: item.quantity };
+      }), input.discount, settings?.taxRate ?? 8);
 
       for (const item of input.items) {
         const update = await transaction.product.updateMany({
@@ -69,7 +68,7 @@ export async function POST(request: Request) {
             productId: item.productId,
             userId: authorization.session.userId,
             type: "SALE",
-            quantity: -item.quantity,
+            quantity: quantity(item.quantity).negated(),
             reason: "Sale",
             note: "POS checkout",
           },
@@ -81,10 +80,10 @@ export async function POST(request: Request) {
           orderNumber: `NS-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 4).toUpperCase()}`,
           userId: authorization.session.userId,
           paymentMethod: input.paymentMethod,
-          subtotal,
-          discount: input.discount,
-          tax,
-          total,
+          subtotal: finalTotals.subtotal,
+          discount: finalTotals.discount,
+          tax: finalTotals.tax,
+          total: finalTotals.total,
           items: {
             create: input.items.map((item) => {
               const product = productMap.get(item.productId)!;
@@ -97,7 +96,7 @@ export async function POST(request: Request) {
     }, { isolationLevel: "Serializable" });
     return Response.json({ order }, { status: 201 });
   } catch (error) {
-    if (error instanceof Error && (error.message.startsWith("Not enough stock") || error.message.startsWith("Inventory changed") || error.message.startsWith("One or more products") || error.message.startsWith("Discount cannot"))) {
+    if (error instanceof Error && (error.message.startsWith("Not enough stock") || error.message.startsWith("Inventory changed") || error.message.startsWith("One or more products") || error.message.startsWith("Discount must") || error.message.startsWith("Quantity for"))) {
       return Response.json({ error: error.message }, { status: 409 });
     }
     return errorResponse(error);

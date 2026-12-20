@@ -2,6 +2,7 @@ import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, expenseInput } from "@/lib/validation";
 import { createDueRecurringExpenses } from "@/lib/recurring-expenses";
+import { sumDecimals } from "@/server/services/decimal-math";
 
 export async function GET(request: Request) {
   const authorization = await requireRole(["ADMIN", "MANAGER"]);
@@ -20,8 +21,8 @@ export async function GET(request: Request) {
       include: { category: true, recurringExpense: { select: { id: true, isActive: true } } },
       orderBy: { date: "desc" },
     });
-    const total = expenses.reduce((sum, expense) => sum + Number(expense.amount), 0);
-    return Response.json({ expenses, total });
+    const total = sumDecimals(expenses.map((expense) => expense.amount));
+    return Response.json({ expenses, total: total.toNumber() });
   } catch (error) {
     return errorResponse(error);
   }

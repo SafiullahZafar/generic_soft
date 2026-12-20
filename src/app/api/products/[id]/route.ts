@@ -13,18 +13,24 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (!Number.isInteger(productId) || productId <= 0) return Response.json({ error: "Invalid product id." }, { status: 400 });
     const input = productInput.parse(await request.json());
     const product = await prisma.$transaction(async (transaction) => {
+      const current = await transaction.product.findUnique({ where: { id: productId }, select: { unit: true } });
+      if (!current) throw new Error("Product not found.");
+      if (current.unit !== input.unit) throw new Error("A product's base unit cannot be changed after creation.");
       const category = await transaction.category.upsert({ where: { name: input.category }, create: { name: input.category }, update: {} });
       return transaction.product.update({
         where: { id: productId },
         data: {
           sku: input.sku, name: input.name, description: input.description, image: input.image,
-          price: input.price, costPrice: input.costPrice, reorderLevel: input.reorderLevel, categoryId: category.id,
+          price: input.price, costPrice: input.costPrice, reorderLevel: input.reorderLevel, unit: input.unit, categoryId: category.id,
         },
         include: { category: true },
       });
     });
     return Response.json({ product });
   } catch (error) {
+    if (error instanceof Error && error.message === "A product's base unit cannot be changed after creation.") {
+      return Response.json({ error: error.message }, { status: 409 });
+    }
     return errorResponse(error);
   }
 }

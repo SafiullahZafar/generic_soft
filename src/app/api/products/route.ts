@@ -37,6 +37,7 @@ export async function POST(request: Request) {
           costPrice: input.costPrice,
           stock: input.stock,
           reorderLevel: input.reorderLevel,
+          unit: input.unit,
           categoryId: category.id,
         },
         include: { category: true },

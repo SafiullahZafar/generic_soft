@@ -1,5 +1,6 @@
 import { ExpensePaymentMethod, PaymentMethod, PrismaClient, PurchaseStatus } from "@prisma/client";
 import { hash } from "bcryptjs";
+import { calculateLineTotals, calculateOrderTotals, decimal } from "../src/server/services/decimal-math";
 
 const prisma = new PrismaClient();
 
@@ -48,16 +49,16 @@ async function main() {
         name: product.name,
         description: `${product.name}, thoughtfully selected by Northstar Goods.`,
         image: product.image,
-        price: product.price,
-        costPrice: product.costPrice,
-        stock: product.stock,
+        price: decimal(product.price),
+        costPrice: decimal(product.costPrice),
+        stock: decimal(product.stock),
         categoryId: category.id,
       },
       update: {
         name: product.name,
-        price: product.price,
-        costPrice: product.costPrice,
-        stock: product.stock,
+        price: decimal(product.price),
+        costPrice: decimal(product.costPrice),
+        stock: decimal(product.stock),
         image: product.image,
         categoryId: category.id,
       },
@@ -89,7 +90,7 @@ async function main() {
   }
   await prisma.storeSettings.upsert({
     where: { id: 1 },
-    create: { id: 1, businessName: "Northstar Goods", address: "18 Valencia Street, San Francisco, CA", phone: "+1 415 555 0140", currency: "USD", taxRate: 8 },
+    create: { id: 1, businessName: "Northstar Goods", address: "18 Valencia Street, San Francisco, CA", phone: "+1 415 555 0140", currency: "USD", taxRate: decimal("8") },
     update: {},
   });
 
@@ -113,7 +114,8 @@ async function main() {
         if (!product) throw new Error(`Seed purchase product ${sku} was not found.`);
         return { product, quantity, costPrice };
       });
-      const total = items.reduce((sum, item) => sum + item.quantity * item.costPrice, 0);
+      const { total } = calculateLineTotals(items.map((item) => ({ unitCost: item.costPrice, quantity: item.quantity })));
+      const amountPaid = decimal(sample.amountPaid);
       const purchaseDate = new Date();
       purchaseDate.setDate(purchaseDate.getDate() - sample.dateOffset);
       await prisma.$transaction(async (transaction) => {
@@ -122,31 +124,31 @@ async function main() {
             invoiceNumber: sample.invoiceNumber,
             supplierId: sample.supplier.id,
             status: sample.status,
-            paymentStatus: sample.amountPaid >= total ? "PAID" : sample.amountPaid > 0 ? "PARTIAL" : "UNPAID",
+            paymentStatus: amountPaid.gte(total) ? "PAID" : amountPaid.isPositive() ? "PARTIAL" : "UNPAID",
             date: purchaseDate,
             subtotal: total,
             total,
-            amountPaid: sample.amountPaid,
-            items: { create: items.map((item) => ({ productId: item.product.id, quantity: item.quantity, costPrice: item.costPrice })) },
-            ...(sample.amountPaid > 0 ? { payments: { create: { supplierId: sample.supplier.id, amount: sample.amountPaid, method: sample.method, note: `Initial payment for ${sample.invoiceNumber}` } } } : {}),
+            amountPaid,
+            items: { create: items.map((item) => ({ productId: item.product.id, quantity: decimal(item.quantity), costPrice: decimal(item.costPrice) })) },
+            ...(amountPaid.isPositive() ? { payments: { create: { supplierId: sample.supplier.id, amount: amountPaid, method: sample.method, note: `Initial payment for ${sample.invoiceNumber}` } } } : {}),
           },
         });
         await transaction.supplier.update({
           where: { id: sample.supplier.id },
-          data: { balanceOwed: { increment: total - sample.amountPaid } },
+          data: { balanceOwed: { increment: total.minus(amountPaid) } },
         });
         if (sample.status === PurchaseStatus.RECEIVED) {
           for (const item of items) {
             await transaction.product.update({
               where: { id: item.product.id },
-              data: { stock: { increment: item.quantity }, costPrice: item.costPrice },
+              data: { stock: { increment: decimal(item.quantity) }, costPrice: decimal(item.costPrice) },
             });
             await transaction.stockMovement.create({
               data: {
                 productId: item.product.id,
                 userId: manager.id,
                 type: "PURCHASE_RECEIVED",
-                quantity: item.quantity,
+                quantity: decimal(item.quantity),
                 reason: "Purchase received",
                 note: `Invoice ${purchase.invoiceNumber}`,
                 createdAt: purchaseDate,
@@ -171,13 +173,13 @@ async function main() {
       ];
       for (const ruleInput of recurringRows) {
         const rule = await transaction.recurringExpense.create({
-          data: { ...ruleInput, lastGeneratedAt: new Date(now.getFullYear(), now.getMonth(), ruleInput.dayOfMonth, 9) },
+          data: { ...ruleInput, amount: decimal(ruleInput.amount), lastGeneratedAt: new Date(now.getFullYear(), now.getMonth(), ruleInput.dayOfMonth, 9) },
         });
         await transaction.expense.create({
           data: {
             recurringExpenseId: rule.id,
             categoryId: rule.categoryId,
-            amount: rule.amount,
+            amount: decimal(rule.amount),
             description: rule.description,
             date: rule.lastGeneratedAt!,
             paymentMethod: rule.paymentMethod,
@@ -187,9 +189,9 @@ async function main() {
       }
       await transaction.expense.createMany({
         data: [
-          { categoryId: electricityCategory.id, amount: 186.45, description: "December electricity bill", date: new Date(now.getFullYear(), now.getMonth(), 8), paymentMethod: ExpensePaymentMethod.BANK_TRANSFER, createdById: admin.id },
-          { categoryId: internetCategory.id, amount: 79.99, description: "Business internet", date: new Date(now.getFullYear(), now.getMonth(), 4), paymentMethod: ExpensePaymentMethod.CARD, createdById: admin.id },
-          { categoryId: await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Transport" } }).then((category) => category.id), amount: 42, description: "Local delivery and pickup", date: new Date(now.getFullYear(), now.getMonth(), 11), paymentMethod: ExpensePaymentMethod.CASH, createdById: manager.id },
+          { categoryId: electricityCategory.id, amount: decimal("186.45"), description: "December electricity bill", date: new Date(now.getFullYear(), now.getMonth(), 8), paymentMethod: ExpensePaymentMethod.BANK_TRANSFER, createdById: admin.id },
+          { categoryId: internetCategory.id, amount: decimal("79.99"), description: "Business internet", date: new Date(now.getFullYear(), now.getMonth(), 4), paymentMethod: ExpensePaymentMethod.CARD, createdById: admin.id },
+          { categoryId: await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Transport" } }).then((category) => category.id), amount: decimal("42"), description: "Local delivery and pickup", date: new Date(now.getFullYear(), now.getMonth(), 11), paymentMethod: ExpensePaymentMethod.CASH, createdById: manager.id },
         ],
       });
     });
@@ -220,8 +222,7 @@ async function main() {
         if (!product) throw new Error(`Seed product ${sku} was not found.`);
         return { product, quantity };
       });
-      const subtotal = items.reduce((sum, item) => sum + Number(item.product.price) * item.quantity, 0);
-      const tax = Math.round(subtotal * 0.08 * 100) / 100;
+      const totals = calculateOrderTotals(items.map(({ product, quantity }) => ({ unitPrice: product.price, quantity })), "0", "8");
       const createdAt = new Date();
       createdAt.setDate(createdAt.getDate() - Math.floor(index / 2));
       createdAt.setHours(9 + (index % 8), (index * 17) % 60, 0, 0);
@@ -230,16 +231,16 @@ async function main() {
           orderNumber: `NS-DEMO-${String(index + 1).padStart(4, "0")}`,
           userId: admin.id,
           paymentMethod: index % 2 === 0 ? PaymentMethod.CARD : PaymentMethod.CASH,
-          subtotal,
-          discount: 0,
-          tax,
-          total: subtotal + tax,
+          subtotal: totals.subtotal,
+          discount: decimal("0"),
+          tax: totals.tax,
+          total: totals.total,
           createdAt,
           items: {
             create: items.map(({ product, quantity }) => ({
               productId: product.id,
               productName: product.name,
-              quantity,
+              quantity: decimal(quantity),
               unitPrice: product.price,
               costPrice: product.costPrice,
             })),
@@ -251,7 +252,7 @@ async function main() {
           productId: product.id,
           userId: admin.id,
           type: "SALE",
-          quantity: -quantity,
+          quantity: decimal(quantity).negated(),
           reason: "Sale",
           note: `Order ${createdOrder.orderNumber}`,
           createdAt,

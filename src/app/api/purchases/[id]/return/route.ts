@@ -2,13 +2,16 @@ import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse } from "@/lib/validation";
 import { z } from "zod";
+import { decimal, money, sumDecimals } from "@/server/services/decimal-math";
+import { Prisma } from "@prisma/client";
+import { quantityInput } from "@/lib/validation";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 const returnInput = z.object({
   items: z.array(z.object({
     purchaseItemId: z.coerce.number().int().positive(),
-    quantity: z.coerce.number().int().positive(),
+    quantity: quantityInput.refine((value) => value.isPositive(), "Quantity must be positive."),
   })).min(1).max(200),
 }).superRefine((input, context) => {
   if (new Set(input.items.map((item) => item.purchaseItemId)).size !== input.items.length) {
@@ -23,12 +26,13 @@ export async function POST(request: Request, context: RouteContext) {
     const { id } = await context.params;
     const input = returnInput.parse(await request.json());
     const purchase = await prisma.$transaction(async (transaction) => {
-      const current = await transaction.purchase.findUnique({ where: { id }, include: { items: true } });
+      const current = await transaction.purchase.findUnique({ where: { id }, include: { items: { include: { product: { select: { unit: true } } } } } });
       if (!current || current.status !== "RECEIVED") throw new Error("Only received purchases can be returned.");
-      let returnValue = 0;
+      const returnValues: Prisma.Decimal[] = [];
       for (const returned of input.items) {
         const item = current.items.find((candidate) => candidate.id === returned.purchaseItemId);
-        if (!item || item.returnedQuantity + returned.quantity > item.quantity) throw new Error("Return quantity exceeds the received amount.");
+        if (!item || item.returnedQuantity.plus(returned.quantity).gt(item.quantity)) throw new Error("Return quantity exceeds the received amount.");
+        if (item.product.unit === "PIECE" && !returned.quantity.isInteger()) throw new Error("Piece return quantities must be whole numbers.");
         const update = await transaction.product.updateMany({
           where: { id: item.productId, stock: { gte: returned.quantity } },
           data: { stock: { decrement: returned.quantity } },
@@ -43,21 +47,22 @@ export async function POST(request: Request, context: RouteContext) {
             productId: item.productId,
             userId: authorization.session.userId,
             type: "PURCHASE_RETURN",
-            quantity: -returned.quantity,
+            quantity: returned.quantity.negated(),
             reason: "Purchase return",
             note: `Return against invoice ${current.invoiceNumber}`,
           },
         });
-        returnValue += Number(item.costPrice) * returned.quantity;
+        returnValues.push(money(decimal(item.costPrice).mul(returned.quantity)));
       }
-      const remainingTotal = Number(current.total) - returnValue;
-      if (remainingTotal < Number(current.amountPaid)) throw new Error("Return exceeds the unpaid supplier balance. Reconcile the supplier payment first.");
+      const returnValue = sumDecimals(returnValues);
+      const remainingTotal = current.total.minus(returnValue);
+      if (remainingTotal.lt(current.amountPaid)) throw new Error("Return exceeds the unpaid supplier balance. Reconcile the supplier payment first.");
       await transaction.purchase.update({
         where: { id },
         data: {
           total: remainingTotal,
           subtotal: { decrement: returnValue },
-          paymentStatus: remainingTotal === Number(current.amountPaid) ? "PAID" : Number(current.amountPaid) > 0 ? "PARTIAL" : "UNPAID",
+          paymentStatus: remainingTotal.eq(current.amountPaid) ? "PAID" : current.amountPaid.isPositive() ? "PARTIAL" : "UNPAID",
         },
       });
       await transaction.supplier.update({
@@ -74,6 +79,7 @@ export async function POST(request: Request, context: RouteContext) {
     if (error instanceof Error && [
       "Only received purchases can be returned.",
       "Return quantity exceeds the received amount.",
+      "Piece return quantities must be whole numbers.",
       "Not enough stock is available to return these units.",
       "Return exceeds the unpaid supplier balance. Reconcile the supplier payment first.",
     ].includes(error.message)) return Response.json({ error: error.message }, { status: 409 });

@@ -1,8 +1,9 @@
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse } from "@/lib/validation";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { createDueRecurringExpenses } from "@/lib/recurring-expenses";
+import { allocateMoney, decimal, money, sumDecimals } from "@/server/services/decimal-math";
 
 function parseDate(value: string | null) {
   if (!value) return null;
@@ -68,81 +69,89 @@ export async function GET(request: Request) {
       prisma.order.aggregate({ _sum: { total: true } }),
     ]);
 
-    const sumTotal = (orders: OrderWithItems[]) => orders.reduce((sum, order) => sum + Number(order.total), 0);
-    const sumCost = (orders: OrderWithItems[]) => orders.reduce((sum, order) =>
-      sum + order.items.reduce((orderSum, item) => orderSum + Number(item.costPrice ?? 0) * item.quantity, 0), 0);
-    const todaySales = sumTotal(todayOrders) - sumTotal(todayRefunds);
-    const todayCost = sumCost(todayOrders) - sumCost(todayRefunds);
-    const dailySales = new Map<string, number>();
-    const dailyExpenses = new Map<string, number>();
-    const productTotals = new Map<number, { name: string; units: number; sales: number }>();
-    let cogs = 0;
+    const sumTotal = (orders: OrderWithItems[]) => sumDecimals(orders.map((order) => order.total));
+    const sumCost = (orders: OrderWithItems[]) => sumDecimals(orders.flatMap((order) =>
+      order.items.map((item) => money(decimal(item.costPrice ?? 0).mul(item.quantity)))));
+    const todaySales = sumTotal(todayOrders).minus(sumTotal(todayRefunds));
+    const todayCost = sumCost(todayOrders).minus(sumCost(todayRefunds));
+    const dailySales = new Map<string, Prisma.Decimal>();
+    const dailyExpenses = new Map<string, Prisma.Decimal>();
+    const productTotals = new Map<number, { name: string; units: Prisma.Decimal; sales: Prisma.Decimal }>();
+    let cogs = new Prisma.Decimal(0);
+    const addToMap = (map: Map<string, Prisma.Decimal>, key: string, value: Prisma.Decimal) => {
+      map.set(key, (map.get(key) ?? new Prisma.Decimal(0)).plus(value));
+    };
     const addOrderRows = (order: OrderWithItems, direction: 1 | -1) => {
       const day = dateKey(order.createdAt, timeZone);
-      dailySales.set(day, (dailySales.get(day) ?? 0) + direction * Number(order.total));
-      const itemsSubtotal = order.items.reduce((sum, item) => sum + Number(item.unitPrice) * item.quantity, 0);
-      for (const item of order.items) {
-        const cost = Number(item.costPrice ?? 0) * item.quantity;
-        const allocatedRevenue = itemsSubtotal > 0 ? Number(order.total) * Number(item.unitPrice) * item.quantity / itemsSubtotal : 0;
-        cogs += direction * cost;
-        const row = productTotals.get(item.productId) ?? { name: item.productName, units: 0, sales: 0 };
-        row.units += direction * item.quantity;
-        row.sales += direction * allocatedRevenue;
+      addToMap(dailySales, day, decimal(order.total).mul(direction));
+      const weights = order.items.map((item) => money(decimal(item.unitPrice).mul(item.quantity)));
+      const revenues = allocateMoney(order.total, weights);
+      order.items.forEach((item, index) => {
+        const cost = money(decimal(item.costPrice ?? 0).mul(item.quantity));
+        cogs = cogs.plus(cost.mul(direction));
+        const row = productTotals.get(item.productId) ?? { name: item.productName, units: new Prisma.Decimal(0), sales: new Prisma.Decimal(0) };
+        row.units = row.units.plus(decimal(item.quantity).mul(direction));
+        row.sales = row.sales.plus(revenues[index].mul(direction));
         productTotals.set(item.productId, row);
-      }
+      });
     };
     for (const order of rangeOrders) addOrderRows(order, 1);
     for (const order of rangeRefunds) {
       const day = dateKey(order.refundedAt!, timeZone);
-      dailySales.set(day, (dailySales.get(day) ?? 0) - Number(order.total));
-      cogs -= order.items.reduce((sum, item) => sum + Number(item.costPrice ?? 0) * item.quantity, 0);
-      for (const item of order.items) {
-        const itemsSubtotal = order.items.reduce((sum, orderItem) => sum + Number(orderItem.unitPrice) * orderItem.quantity, 0);
-        const allocatedRevenue = itemsSubtotal > 0 ? Number(order.total) * Number(item.unitPrice) * item.quantity / itemsSubtotal : 0;
-        const row = productTotals.get(item.productId) ?? { name: item.productName, units: 0, sales: 0 };
-        row.units -= item.quantity;
-        row.sales -= allocatedRevenue;
+      addToMap(dailySales, day, decimal(order.total).negated());
+      const weights = order.items.map((item) => money(decimal(item.unitPrice).mul(item.quantity)));
+      const revenues = allocateMoney(order.total, weights);
+      order.items.forEach((item, index) => {
+        cogs = cogs.minus(money(decimal(item.costPrice ?? 0).mul(item.quantity)));
+        const row = productTotals.get(item.productId) ?? { name: item.productName, units: new Prisma.Decimal(0), sales: new Prisma.Decimal(0) };
+        row.units = row.units.minus(item.quantity);
+        row.sales = row.sales.minus(revenues[index]);
         productTotals.set(item.productId, row);
-      }
+      });
     }
     for (const expense of rangeExpenses) {
       const day = dateKey(expense.date, timeZone);
-      dailyExpenses.set(day, (dailyExpenses.get(day) ?? 0) + Number(expense.amount));
+      addToMap(dailyExpenses, day, decimal(expense.amount));
     }
     const categoryNames = new Map<number, string>();
     for (const order of [...rangeOrders, ...rangeRefunds]) {
       for (const item of order.items) categoryNames.set(item.productId, item.product.category.name);
     }
-    const categoryTotals = new Map<string, number>();
+    const categoryTotals = new Map<string, Prisma.Decimal>();
     for (const [productId, row] of productTotals) {
       const name = categoryNames.get(productId);
-      if (name) categoryTotals.set(name, (categoryTotals.get(name) ?? 0) + row.sales);
+      if (name) addToMap(categoryTotals, name, row.sales);
     }
-    const expenseTotal = rangeExpenses.reduce((sum, expense) => sum + Number(expense.amount), 0);
+    const expenseTotal = sumDecimals(rangeExpenses.map((expense) => expense.amount));
     const startDay = dateKey(from, timeZone);
     const endDay = dateKey(to, timeZone);
     const days = dateKeysBetween(startDay, endDay);
-    const completedTotal = Number(allTimeGross._sum.total ?? 0);
+    const completedTotal = decimal(allTimeGross._sum.total ?? 0);
     const refundedTotal = await prisma.order.aggregate({ where: { status: "REFUNDED" }, _sum: { total: true } });
+    const todayExpenseTotal = sumDecimals(todayExpenses.map((expense) => expense.amount));
 
     return Response.json({
       today: {
-        sales: todaySales,
-        expenses: todayExpenses.reduce((sum, expense) => sum + Number(expense.amount), 0),
-        costOfGoods: todayCost,
+        sales: todaySales.toNumber(),
+        expenses: todayExpenseTotal.toNumber(),
+        costOfGoods: todayCost.toNumber(),
         totalOrders,
         products: products.length,
-        lowStock: products.filter((product) => product.stock <= product.reorderLevel).length,
+        lowStock: products.filter((product) => product.stock.lte(product.reorderLevel)).length,
       },
-      series: days.map((date) => ({ date, sales: dailySales.get(date) ?? 0, expenses: dailyExpenses.get(date) ?? 0 })),
-      topProducts: Array.from(productTotals.values()).filter((row) => row.units > 0).sort((a, b) => b.units - a.units).slice(0, 5),
-      categories: Array.from(categoryTotals, ([name, sales]) => ({ name, sales })).filter((row) => row.sales > 0).sort((a, b) => b.sales - a.sales),
+      series: days.map((date) => ({ date, sales: (dailySales.get(date) ?? new Prisma.Decimal(0)).toNumber(), expenses: (dailyExpenses.get(date) ?? new Prisma.Decimal(0)).toNumber() })),
+      topProducts: Array.from(productTotals.values())
+        .filter((row) => row.units.isPositive())
+        .sort((a, b) => b.units.comparedTo(a.units))
+        .slice(0, 5)
+        .map((row) => ({ name: row.name, units: row.units.toNumber(), sales: row.sales.toNumber() })),
+      categories: Array.from(categoryTotals, ([name, sales]) => ({ name, sales: sales.toNumber() })).filter((row) => row.sales > 0).sort((a, b) => b.sales - a.sales),
       period: {
-        sales: Array.from(dailySales.values()).reduce((sum, amount) => sum + amount, 0),
-        expenses: expenseTotal,
-        costOfGoods: cogs,
+        sales: sumDecimals(Array.from(dailySales.values())).toNumber(),
+        expenses: expenseTotal.toNumber(),
+        costOfGoods: cogs.toNumber(),
         orderCount: rangeOrders.filter((order) => order.status === "COMPLETED").length,
-        allTimeSales: completedTotal - Number(refundedTotal._sum.total ?? 0),
+        allTimeSales: completedTotal.minus(refundedTotal._sum.total ?? 0).toNumber(),
       },
     });
   } catch (error) {

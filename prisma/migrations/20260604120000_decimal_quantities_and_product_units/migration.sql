@@ -1,0 +1,14 @@
+ALTER TABLE `products`
+  ADD COLUMN `unit` ENUM('KG', 'PIECE', 'LITER') NOT NULL DEFAULT 'PIECE',
+  MODIFY `stock` DECIMAL(12, 3) NOT NULL DEFAULT 0,
+  MODIFY `reorderLevel` DECIMAL(12, 3) NOT NULL DEFAULT 5;
+
+ALTER TABLE `order_items`
+  MODIFY `quantity` DECIMAL(12, 3) NOT NULL;
+
+ALTER TABLE `purchase_items`
+  MODIFY `quantity` DECIMAL(12, 3) NOT NULL,
+  MODIFY `returnedQuantity` DECIMAL(12, 3) NOT NULL DEFAULT 0;
+
+ALTER TABLE `stock_movements`
+  MODIFY `quantity` DECIMAL(12, 3) NOT NULL;

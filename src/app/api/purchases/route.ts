@@ -1,6 +1,7 @@
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, purchaseInput } from "@/lib/validation";
+import { calculateLineTotals } from "@/server/services/decimal-math";
 
 export async function GET(request: Request) {
   const authorization = await requireRole(["ADMIN", "MANAGER"]);
@@ -36,8 +37,12 @@ export async function POST(request: Request) {
       if (!supplier) throw new Error("Supplier not found.");
       const products = await transaction.product.findMany({ where: { id: { in: input.items.map((item) => item.productId) }, isActive: true } });
       if (products.length !== input.items.length) throw new Error("One or more products are unavailable.");
-      const total = input.items.reduce((sum, item) => sum + item.quantity * item.costPrice, 0);
-      if (input.amountPaid > total) throw new Error("Initial payment cannot exceed the purchase total.");
+      const productMap = new Map(products.map((product) => [product.id, product]));
+      if (input.items.some((item) => productMap.get(item.productId)?.unit === "PIECE" && !item.quantity.isInteger())) {
+        throw new Error("Piece purchase quantities must be whole numbers.");
+      }
+      const { total } = calculateLineTotals(input.items.map((item) => ({ unitCost: item.costPrice, quantity: item.quantity })));
+      if (input.amountPaid.gt(total)) throw new Error("Initial payment cannot exceed the purchase total.");
       const purchase = await transaction.purchase.create({
         data: {
           invoiceNumber: input.invoiceNumber,
@@ -46,7 +51,7 @@ export async function POST(request: Request) {
           subtotal: total,
           total,
           amountPaid: input.amountPaid,
-          paymentStatus: input.amountPaid === 0 ? "UNPAID" : input.amountPaid >= total ? "PAID" : "PARTIAL",
+          paymentStatus: input.amountPaid.isZero() ? "UNPAID" : input.amountPaid.gte(total) ? "PAID" : "PARTIAL",
           items: {
             create: input.items.map((item) => ({
               productId: item.productId,
@@ -54,7 +59,7 @@ export async function POST(request: Request) {
               costPrice: item.costPrice,
             })),
           },
-          ...(input.amountPaid > 0 ? {
+          ...(input.amountPaid.isPositive() ? {
             payments: {
               create: {
                 supplierId: supplier.id,
@@ -69,13 +74,13 @@ export async function POST(request: Request) {
       });
       await transaction.supplier.update({
         where: { id: supplier.id },
-        data: { balanceOwed: { increment: total - input.amountPaid } },
+        data: { balanceOwed: { increment: total.minus(input.amountPaid) } },
       });
       return purchase;
     }, { isolationLevel: "Serializable" });
     return Response.json({ purchase }, { status: 201 });
   } catch (error) {
-    if (error instanceof Error && ["Supplier not found.", "One or more products are unavailable.", "Initial payment cannot exceed the purchase total."].includes(error.message)) {
+    if (error instanceof Error && ["Supplier not found.", "One or more products are unavailable.", "Piece purchase quantities must be whole numbers.", "Initial payment cannot exceed the purchase total."].includes(error.message)) {
       return Response.json({ error: error.message }, { status: 409 });
     }
     return errorResponse(error);

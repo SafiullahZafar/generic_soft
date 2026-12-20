@@ -65,12 +65,39 @@ Successful sign-in sessions last 30 days. Signing out clears the session immedia
    npm run dev
    ```
 
+### Tests
+
+Set `DATABASE_URL_TEST` in `.env.local` to a separate local MariaDB 10.4 database whose name ends in `_test` (for example `pos_db_test`). The current local test server is MariaDB 10.4.32, which is end of life. The test database must differ from `DATABASE_URL`; the harness checks both URLs, verifies the server version, and prints only the server type and version.
+
+```bash
+npm test
+npm run test:db
+```
+
+`npm test` runs pure unit tests. `npm run test:db` first resets only the guarded test database with `prisma migrate reset --force --skip-seed`, verifies that the Decimal migration preserves legacy stock, order, purchase, movement, and report totals, then runs database tests. It never uses `db push` and does not use Docker. If Prisma reports a missing shadow-database privilege, use the exact privilege named by that error; no bypass is configured.
+
+### Database backups
+
+Prisma Migrate manages schema changes, not data backups. Create a consistent logical JSON export of the development database with `npm run db:backup`; the script verifies that `DATABASE_URL` is distinct from the `_test` database and writes a timestamped snapshot plus a SHA-256 sidecar under the git-ignored `backups/` directory. Its output includes file size, hash, per-table counts, and numeric totals. Run `npm run db:backup:verify` or `node scripts/database-backup.mjs verify "backups\\<backup-file>.json"` to re-read and verify a snapshot. The export includes all current tables and password hashes. The logo is stored in the database as a base64 data URL in `settings.logoUrl`, and receipt data is stored in `expenses.receiptUrl`; this app has no user-uploaded files written under `public/` or a local uploads directory. The checked-in `public/` assets are static site icons and should be preserved with the source repository.
+
+To restore to a fresh database using the current schema, create an empty database whose name ends in `_restore`, set `DATABASE_URL_RESTORE` to it, then run `node scripts/database-backup.mjs restore "backups\\<backup-file>.json"`. For rollback after Phase 0, do **not** restore into the migrated database: create a different empty `_restore` database and run `node scripts/database-backup.mjs restore-old "backups\\<backup-file>.json"`. That command builds the pre-Phase 0 schema from `prisma/rollback/phase0-old/migrations`, restores the data, and checks its totals. Only after it passes, point `DATABASE_URL` to that new restore database. MySQL must already have the empty target database; Prisma Migrate creates its tables but does not create the database itself. No `mysql` or `mysqldump` command is used. Keep backup files private; they contain password hashes and store data.
+
+For a confirmed development migration, use `npm run db:migrate:deploy`. It displays the target host and database name, requires typing the name exactly, and refuses to proceed without a matching SHA-256-verified backup from the last 24 hours. It checks totals after migration, then runs `prisma generate` and `prisma migrate status`. Do not use this command until the backup is complete and you explicitly approve the migration.
+
+To compare the real backup against the old and Phase 0 schemas using only the guarded test database, run `npm run db:rehearse -- "backups\\<backup-file>.json"`. The rehearsal resets only `DATABASE_URL_TEST`, applies the pre-Phase 0 migrations, restores the backup there, runs Phase 0 migrations, and compares totals and report queries. It never uses `DATABASE_URL` for connections.
+
+**Until the development migration and post-migration checks finish, do not start the dev server.** The checked-in/generated Prisma client uses the Phase 0 schema while the development database is still on the old schema.
+
+### Release checklist
+
+- [ ] Before deploying to any client, run `npm run test:db` once with `DATABASE_URL_TEST` pointing to a real MySQL 8.0+ database. Local MariaDB 10.4 testing does not replace this check.
+
 The seed creates `admin@northstar.local`, `manager@northstar.local`, and `cashier@northstar.local`, using the corresponding password values from `.env`. Seeding stops with an error if any password is missing or shorter than 12 characters. These sample accounts and sample records are for local development; change or remove them before deployment.
 
 ## Features
 
 - **Sales / POS:** searchable product grid, cart quantities, discounts, configurable tax, cash/card payments, printed receipts, and transactional order and stock updates.
-- **Products:** create, edit, archive, category filtering, search, price/cost, reorder levels, and stock status.
+- **Products:** create, edit, archive, category filtering, search, price/cost, reorder levels, stock status, and kilogram/piece/liter base units.
 - **Orders:** order history, details, CSV export, refunds, and inventory restoration.
 - **Inventory:** valuation, reorder alerts, reasoned stock adjustments, and movement audit log.
 - **Purchases and suppliers:** supplier directory and balances, purchase creation/editing, receiving, cancellation, returns, and supplier payment tracking.
@@ -89,8 +116,14 @@ The seed creates `admin@northstar.local`, `manager@northstar.local`, and `cashie
 | `npm run start` | Run the production server |
 | `npm run lint` | Run ESLint |
 | `npm run typecheck` | Type-check the project |
+| `npm test` | Run guarded pure unit tests |
+| `npm run test:db` | Reset the separate `_test` database using migrations and run DB tests |
+| `npm run db:backup` | Write a timestamped, hashed logical backup of the development database |
+| `npm run db:backup:verify` | Verify the newest recent backup's JSON, hash, counts, and totals |
+| `npm run db:rehearse -- <backup-file>` | Rehearse pre-Phase 0 and Phase 0 migrations on the guarded `_test` database |
 | `npm run db:generate` | Generate the Prisma client |
 | `npm run db:migrate` | Create or apply a development migration |
+| `npm run db:migrate:deploy` | Apply pending development migrations with a test-database safety guard |
 | `npm run db:seed` | Seed sample catalog and operations data |
 
 ## REST API

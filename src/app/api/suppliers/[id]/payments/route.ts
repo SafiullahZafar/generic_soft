@@ -1,6 +1,8 @@
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, supplierPaymentInput } from "@/lib/validation";
+import { decimal } from "@/server/services/decimal-math";
+import type { Prisma } from "@prisma/client";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -14,12 +16,12 @@ export async function POST(request: Request, context: RouteContext) {
     const payment = await prisma.$transaction(async (transaction) => {
       const supplier = await transaction.supplier.findFirst({ where: { id: supplierId, isActive: true } });
       if (!supplier) throw new Error("Supplier not found.");
-      let purchase: { id: string; total: unknown; amountPaid: unknown } | null = null;
+      let purchase: { id: string; total: Prisma.Decimal; amountPaid: Prisma.Decimal } | null = null;
       if (input.purchaseId) {
         purchase = await transaction.purchase.findFirst({ where: { id: input.purchaseId, supplierId, status: { not: "CANCELLED" } } });
         if (!purchase) throw new Error("Purchase not found for this supplier.");
-        if (input.amount > Number(purchase.total) - Number(purchase.amountPaid)) throw new Error("Payment exceeds the remaining purchase balance.");
-      } else if (input.amount > Number(supplier.balanceOwed)) {
+        if (input.amount.gt(purchase.total.minus(purchase.amountPaid))) throw new Error("Payment exceeds the remaining purchase balance.");
+      } else if (input.amount.gt(supplier.balanceOwed)) {
         throw new Error("Payment exceeds the supplier balance.");
       }
 
@@ -34,11 +36,11 @@ export async function POST(request: Request, context: RouteContext) {
         },
       });
       if (purchase) {
-        const amountPaid = Number(purchase.amountPaid) + input.amount;
-        const total = Number(purchase.total);
+        const amountPaid = decimal(purchase.amountPaid).plus(input.amount);
+        const total = decimal(purchase.total);
         await transaction.purchase.update({
           where: { id: purchase.id },
-          data: { amountPaid, paymentStatus: amountPaid >= total ? "PAID" : "PARTIAL" },
+          data: { amountPaid, paymentStatus: amountPaid.gte(total) ? "PAID" : "PARTIAL" },
         });
       }
       await transaction.supplier.update({

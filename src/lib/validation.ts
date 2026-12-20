@@ -1,15 +1,37 @@
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
+
+const decimalString = z.union([
+  z.string().trim().min(1),
+  z.number().finite().transform((value) => String(value)),
+]).pipe(z.string().regex(/^\d+(?:\.\d+)?$/));
+
+export const moneyInput = decimalString
+  .pipe(z.string().regex(/^\d+(?:\.\d{1,2})?$/))
+  .transform((value) => new Prisma.Decimal(value));
+
+export const quantityInput = decimalString
+  .pipe(z.string().regex(/^\d+(?:\.\d{1,3})?$/))
+  .transform((value) => new Prisma.Decimal(value));
+
+const boundedMoneyInput = moneyInput.refine((value) => value.lte("99999999.99"), "Amount is too large.");
+const boundedQuantityInput = quantityInput.refine((value) => value.lte("999999999.999"), "Quantity is too large.");
 
 export const productInput = z.object({
   sku: z.string().trim().min(1).max(64),
   name: z.string().trim().min(1).max(160),
   description: z.string().max(2000).optional(),
   image: z.string().max(500).optional(),
-  price: z.coerce.number().finite().positive().max(99999999),
-  costPrice: z.coerce.number().finite().nonnegative().max(99999999).optional(),
-  stock: z.coerce.number().int().nonnegative().max(10000000),
-  reorderLevel: z.coerce.number().int().nonnegative().max(10000000).default(5),
+  price: boundedMoneyInput.refine((value) => value.isPositive(), "Price must be greater than zero."),
+  costPrice: boundedMoneyInput.optional(),
+  stock: boundedQuantityInput,
+  reorderLevel: boundedQuantityInput.default(new Prisma.Decimal(5)),
+  unit: z.enum(["KG", "PIECE", "LITER"]).default("PIECE"),
   category: z.string().trim().min(1).max(80),
+}).superRefine((product, context) => {
+  if (product.unit === "PIECE" && (!product.stock.isInteger() || !product.reorderLevel.isInteger())) {
+    context.addIssue({ code: "custom", path: ["stock"], message: "Piece stock and reorder levels must be whole numbers." });
+  }
 });
 
 export const productCategoryInput = z.object({
@@ -25,10 +47,10 @@ export const userInput = z.object({
 
 export const saleInput = z.object({
   paymentMethod: z.enum(["CASH", "CARD"]),
-  discount: z.coerce.number().finite().nonnegative().default(0),
+  discount: boundedMoneyInput.default(new Prisma.Decimal(0)),
   items: z.array(z.object({
     productId: z.coerce.number().int().positive(),
-    quantity: z.coerce.number().int().positive().max(10000),
+    quantity: boundedQuantityInput.refine((value) => value.isPositive() && value.lte(10000), "Quantity must be positive and no greater than 10000."),
   })).min(1).max(100),
 }).superRefine((sale, context) => {
   const ids = sale.items.map((item) => item.productId);
@@ -47,7 +69,7 @@ export const supplierInput = z.object({
 export const stockAdjustmentInput = z.object({
   productId: z.coerce.number().int().positive(),
   direction: z.enum(["ADD", "REMOVE"]),
-  quantity: z.coerce.number().int().positive().max(1000000),
+  quantity: boundedQuantityInput.refine((value) => value.isPositive() && value.lte(1000000), "Quantity must be positive and no greater than 1000000."),
   reason: z.enum(["DAMAGED", "EXPIRED", "LOST", "CORRECTION"]),
   note: z.string().trim().max(500).optional(),
 });
@@ -58,13 +80,13 @@ export const purchaseInput = z.object({
   date: z.coerce.date(),
   items: z.array(z.object({
     productId: z.coerce.number().int().positive(),
-    quantity: z.coerce.number().int().positive().max(1000000),
-    costPrice: z.coerce.number().finite().positive().max(99999999),
+    quantity: boundedQuantityInput.refine((value) => value.isPositive() && value.lte(1000000), "Quantity must be positive and no greater than 1000000."),
+    costPrice: boundedMoneyInput.refine((value) => value.isPositive(), "Cost price must be greater than zero."),
   })).min(1).max(200),
-  amountPaid: z.coerce.number().finite().nonnegative().default(0),
+  amountPaid: boundedMoneyInput.default(new Prisma.Decimal(0)),
   paymentMethod: z.enum(["CASH", "CARD"]).optional(),
 }).superRefine((input, context) => {
-  if (input.amountPaid > 0 && !input.paymentMethod) {
+  if (input.amountPaid.isPositive() && !input.paymentMethod) {
     context.addIssue({ code: "custom", path: ["paymentMethod"], message: "Choose how the initial payment was made." });
   }
   if (new Set(input.items.map((item) => item.productId)).size !== input.items.length) {
@@ -73,7 +95,7 @@ export const purchaseInput = z.object({
 });
 
 export const supplierPaymentInput = z.object({
-  amount: z.coerce.number().finite().positive().max(99999999),
+  amount: boundedMoneyInput.refine((value) => value.isPositive(), "Amount must be greater than zero."),
   method: z.enum(["CASH", "CARD", "BANK_TRANSFER", "OTHER"]),
   purchaseId: z.string().optional(),
   note: z.string().trim().max(500).optional(),
@@ -83,7 +105,7 @@ export const supplierPaymentInput = z.object({
 export const expenseInput = z.object({
   date: z.coerce.date(),
   categoryId: z.coerce.number().int().positive(),
-  amount: z.coerce.number().finite().positive().max(99999999),
+  amount: boundedMoneyInput.refine((value) => value.isPositive(), "Amount must be greater than zero."),
   paymentMethod: z.enum(["CASH", "CARD", "BANK_TRANSFER", "OTHER"]),
   description: z.string().trim().min(1).max(300),
   receiptUrl: z.string().max(2_500_000).optional().nullable(),
@@ -106,7 +128,8 @@ export const settingsInput = z.object({
   address: z.string().trim().max(2000).optional().nullable(),
   phone: z.string().trim().max(40).optional().nullable(),
   currency: z.string().trim().length(3).transform((value) => value.toUpperCase()),
-  taxRate: z.coerce.number().finite().min(0).max(100),
+  taxRate: decimalString.pipe(z.string().regex(/^\d+(?:\.\d{1,2})?$/)).transform((value) => new Prisma.Decimal(value))
+    .refine((value) => value.gte(0) && value.lte(100), "Tax rate must be between zero and 100."),
   logoUrl: z.string().max(2_500_000).optional().nullable(),
 }).superRefine((settings, context) => {
   if (settings.logoUrl && !logoDataUrlPattern.test(settings.logoUrl)) {

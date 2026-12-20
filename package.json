@@ -8,8 +8,14 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
+    "test": "node scripts/run-tests.mjs unit",
+    "test:db": "node scripts/run-tests.mjs db",
+    "db:backup": "node scripts/database-backup.mjs backup",
+    "db:backup:verify": "node scripts/database-backup.mjs verify-latest",
+    "db:rehearse": "node scripts/rehearse-migration.mjs",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
+    "db:migrate:deploy": "node scripts/migrate-development.mjs",
     "db:seed": "tsx prisma/seed.ts"
   },
   "dependencies": {
@@ -28,12 +34,14 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@vitest/mocker": "4.1.12",
     "eslint": "^9.39.5",
     "eslint-config-next": "16.5.3",
     "prisma": "^6.19.0",
     "tailwindcss": "4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vitest": "4.1.12"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

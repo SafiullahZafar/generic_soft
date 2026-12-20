@@ -12,7 +12,7 @@ export async function POST(_request: Request, context: RouteContext) {
       const purchase = await transaction.purchase.findUnique({ where: { id } });
       if (!purchase) throw new Error("Purchase not found.");
       if (purchase.status !== "PENDING") throw new Error("Only pending purchases can be cancelled.");
-      if (Number(purchase.amountPaid) > 0) throw new Error("Refund or reconcile the supplier payment before cancelling.");
+      if (purchase.amountPaid.isPositive()) throw new Error("Refund or reconcile the supplier payment before cancelling.");
       await transaction.supplier.update({ where: { id: purchase.supplierId }, data: { balanceOwed: { decrement: purchase.total } } });
       await transaction.purchase.update({ where: { id }, data: { status: "CANCELLED" } });
     }, { isolationLevel: "Serializable" });

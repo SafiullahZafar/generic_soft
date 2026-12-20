@@ -2,7 +2,8 @@ import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse } from "@/lib/validation";
 import { z } from "zod";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import { allocateMoney, decimal, money, sumDecimals } from "@/server/services/decimal-math";
 
 const dateRangeInput = z.object({
   from: z.string().datetime({ offset: true }),
@@ -69,44 +70,45 @@ export async function GET(request: Request) {
       prisma.product.findMany({ where: { isActive: true }, include: { category: true } }),
     ]);
 
-    const productRows = new Map<number, { name: string; category: string; unitsSold: number; revenue: number; costOfGoods: number }>();
-    const categoryRows = new Map<string, { category: string; unitsSold: number; revenue: number }>();
-    const salesByDay: Record<string, number> = {};
-    let revenue = 0;
-    let costOfGoods = 0;
+    const productRows = new Map<number, { name: string; category: string; unitsSold: Prisma.Decimal; revenue: Prisma.Decimal; costOfGoods: Prisma.Decimal }>();
+    const categoryRows = new Map<string, { category: string; unitsSold: Prisma.Decimal; revenue: Prisma.Decimal }>();
+    const salesByDay: Record<string, Prisma.Decimal> = {};
+    let revenue = new Prisma.Decimal(0);
+    let costOfGoods = new Prisma.Decimal(0);
     const applyOrder = (order: ReportOrder, direction: 1 | -1, day: Date) => {
-      const total = Number(order.total);
-      revenue += direction * total;
+      const total = decimal(order.total);
+      revenue = revenue.plus(total.mul(direction));
       const key = dateKey(day, range.timeZone);
-      salesByDay[key] = (salesByDay[key] ?? 0) + direction * total;
-      const itemsSubtotal = order.items.reduce((sum, item) => sum + Number(item.unitPrice) * item.quantity, 0);
-      for (const item of order.items) {
-        const itemRevenue = itemsSubtotal > 0 ? total * Number(item.unitPrice) * item.quantity / itemsSubtotal : 0;
-        const itemCost = Number(item.costPrice ?? 0) * item.quantity;
-        costOfGoods += direction * itemCost;
+      salesByDay[key] = (salesByDay[key] ?? new Prisma.Decimal(0)).plus(total.mul(direction));
+      const weights = order.items.map((item) => money(decimal(item.unitPrice).mul(item.quantity)));
+      const itemRevenues = allocateMoney(total, weights);
+      order.items.forEach((item, index) => {
+        const itemRevenue = itemRevenues[index];
+        const itemCost = money(decimal(item.costPrice ?? 0).mul(item.quantity));
+        costOfGoods = costOfGoods.plus(itemCost.mul(direction));
         const category = item.product.category.name;
         const row = productRows.get(item.productId) ?? {
-          name: item.productName, category, unitsSold: 0, revenue: 0, costOfGoods: 0,
+          name: item.productName, category, unitsSold: new Prisma.Decimal(0), revenue: new Prisma.Decimal(0), costOfGoods: new Prisma.Decimal(0),
         };
-        row.unitsSold += direction * item.quantity;
-        row.revenue += direction * itemRevenue;
-        row.costOfGoods += direction * itemCost;
+        row.unitsSold = row.unitsSold.plus(decimal(item.quantity).mul(direction));
+        row.revenue = row.revenue.plus(itemRevenue.mul(direction));
+        row.costOfGoods = row.costOfGoods.plus(itemCost.mul(direction));
         productRows.set(item.productId, row);
-        const categoryRow = categoryRows.get(category) ?? { category, unitsSold: 0, revenue: 0 };
-        categoryRow.unitsSold += direction * item.quantity;
-        categoryRow.revenue += direction * itemRevenue;
+        const categoryRow = categoryRows.get(category) ?? { category, unitsSold: new Prisma.Decimal(0), revenue: new Prisma.Decimal(0) };
+        categoryRow.unitsSold = categoryRow.unitsSold.plus(decimal(item.quantity).mul(direction));
+        categoryRow.revenue = categoryRow.revenue.plus(itemRevenue.mul(direction));
         categoryRows.set(category, categoryRow);
-      }
+      });
     };
     for (const order of orders) applyOrder(order, 1, order.createdAt);
     for (const order of refunds) applyOrder(order, -1, order.refundedAt ?? order.createdAt);
 
-    const expenseTotal = expenses.reduce((sum, expense) => sum + Number(expense.amount), 0);
-    const purchaseTotal = purchases.reduce((sum, purchase) => sum + Number(purchase.total), 0);
-    const stockValue = products.reduce((sum, product) => sum + product.stock * Number(product.costPrice ?? 0), 0);
-    const expensesByCategory = new Map<string, number>();
+    const expenseTotal = sumDecimals(expenses.map((expense) => expense.amount));
+    const purchaseTotal = sumDecimals(purchases.map((purchase) => purchase.total));
+    const stockValue = sumDecimals(products.map((product) => money(product.stock.mul(product.costPrice ?? 0))));
+    const expensesByCategory = new Map<string, Prisma.Decimal>();
     for (const expense of expenses) {
-      expensesByCategory.set(expense.category.name, (expensesByCategory.get(expense.category.name) ?? 0) + Number(expense.amount));
+      expensesByCategory.set(expense.category.name, (expensesByCategory.get(expense.category.name) ?? new Prisma.Decimal(0)).plus(expense.amount));
     }
 
     return Response.json({
@@ -114,51 +116,59 @@ export async function GET(request: Request) {
       to: end.toISOString(),
       summary: {
         orders: orders.length,
-        grossRevenue: revenue,
-        estimatedProfit: revenue - costOfGoods,
-        purchases: purchaseTotal,
-        expenseTotal,
-        costOfGoods,
-        netProfit: revenue - costOfGoods - expenseTotal,
-        stockValue,
+        grossRevenue: revenue.toNumber(),
+        estimatedProfit: revenue.minus(costOfGoods).toNumber(),
+        purchases: purchaseTotal.toNumber(),
+        expenseTotal: expenseTotal.toNumber(),
+        costOfGoods: costOfGoods.toNumber(),
+        netProfit: revenue.minus(costOfGoods).minus(expenseTotal).toNumber(),
+        stockValue: stockValue.toNumber(),
       },
       products: Array.from(productRows.values())
-        .filter((item) => item.unitsSold !== 0 || item.revenue !== 0)
-        .map((item) => ({ ...item, estimatedProfit: item.revenue - item.costOfGoods }))
+        .filter((item) => !item.unitsSold.isZero() || !item.revenue.isZero())
+        .map((item) => ({
+          name: item.name,
+          category: item.category,
+          unitsSold: item.unitsSold.toNumber(),
+          revenue: item.revenue.toNumber(),
+          costOfGoods: item.costOfGoods.toNumber(),
+          estimatedProfit: item.revenue.minus(item.costOfGoods).toNumber(),
+        }))
         .sort((a, b) => b.revenue - a.revenue),
       categories: Array.from(categoryRows.values())
-        .filter((item) => item.unitsSold !== 0 || item.revenue !== 0)
+        .filter((item) => !item.unitsSold.isZero() || !item.revenue.isZero())
+        .map((item) => ({ category: item.category, unitsSold: item.unitsSold.toNumber(), revenue: item.revenue.toNumber() }))
         .sort((a, b) => b.revenue - a.revenue),
-      salesByDay,
+      salesByDay: Object.fromEntries(Object.entries(salesByDay).map(([day, amount]) => [day, amount.toNumber()])),
       purchases: purchases.map((purchase) => ({
         invoiceNumber: purchase.invoiceNumber,
         supplier: purchase.supplier.name,
         date: purchase.date,
         status: purchase.status,
-        total: Number(purchase.total),
+        total: purchase.total.toNumber(),
         paymentStatus: purchase.paymentStatus,
       })),
       supplierBalances: suppliers.map((supplier) => ({
         id: supplier.id,
         name: supplier.name,
-        balanceOwed: Number(supplier.balanceOwed),
+        balanceOwed: supplier.balanceOwed.toNumber(),
       })),
       expenses: expenses.map((expense) => ({
         id: expense.id,
         date: expense.date,
         category: expense.category.name,
-        amount: Number(expense.amount),
+        amount: expense.amount.toNumber(),
         description: expense.description,
       })),
-      expensesByCategory: Array.from(expensesByCategory, ([category, amount]) => ({ category, amount })),
+      expensesByCategory: Array.from(expensesByCategory, ([category, amount]) => ({ category, amount: amount.toNumber() })),
       stockValuation: products.map((product) => ({
         id: product.id,
         name: product.name,
         sku: product.sku,
         category: product.category.name,
-        quantity: product.stock,
-        unitCost: Number(product.costPrice ?? 0),
-        value: product.stock * Number(product.costPrice ?? 0),
+        quantity: product.stock.toNumber(),
+        unitCost: product.costPrice?.toNumber() ?? 0,
+        value: money(product.stock.mul(product.costPrice ?? 0)).toNumber(),
       })).sort((a, b) => b.value - a.value),
     });
   } catch (error) {
