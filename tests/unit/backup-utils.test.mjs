@@ -55,4 +55,16 @@ describe("database backup value encoding", () => {
     expect(products[0]).toMatchObject({ unit: "PIECE", trackStock: true });
     expect(expenses[0].source).toBe("pos");
   });
+
+  it("adds voice-schema defaults when backing up the still-unmigrated development schema", () => {
+    const customers = normalizeDatabaseRows("customers", [{ id: "customer", name: "علی" }], ["id", "name"]);
+    const products = normalizeDatabaseRows("products", [{ id: 1, stock: new Prisma.Decimal("2.000") }], ["id", "stock"]);
+    const movements = normalizeDatabaseRows("stockMovements", [{ id: 1, quantity: new Prisma.Decimal("-1.000") }], ["id", "quantity"]);
+    const expenses = normalizeDatabaseRows("expenses", [{ id: "expense", amount: new Prisma.Decimal("2.00") }], ["id", "amount"]);
+
+    expect(customers[0]).toMatchObject({ openingBalance: "0", voiceDraftId: null });
+    expect(products[0]).toMatchObject({ isSystem: false });
+    expect(movements[0]).toMatchObject({ source: "pos", voiceDraftId: null });
+    expect(expenses[0]).toMatchObject({ source: "pos", voiceDraftId: null, voidedAt: null, voidedById: null });
+  });
 });

@@ -6,13 +6,15 @@ import type { z } from "zod";
 
 export type SaleInput = z.infer<typeof saleInput>;
 export type RecordSource = "pos" | "voice";
+export type OrderLineOverride = { unitPrice: Prisma.Decimal; productName?: string };
 
 export async function createOrder(
   transaction: Prisma.TransactionClient,
   input: SaleInput,
   userId: string,
-  source: RecordSource = "pos",
+  options: { source?: RecordSource; voiceDraftId?: string; lineOverrides?: Map<number, OrderLineOverride> } = {},
 ) {
+  const source = options.source ?? "pos";
   const products = await transaction.product.findMany({
     where: { id: { in: input.items.map((item) => item.productId) }, isActive: true },
   });
@@ -22,6 +24,9 @@ export async function createOrder(
   for (const item of input.items) {
     const product = productMap.get(item.productId);
     if (!product) throw new Error("One or more products are unavailable.");
+    if (product.isSystem && (source !== "voice" || product.sku !== "SYSTEM-QUICK-SALE")) {
+      throw new Error("One or more products are unavailable.");
+    }
     if (product.trackStock && product.stock.lt(item.quantity)) throw new Error(`Not enough stock for ${product.name}.`);
     if (product.unit === "PIECE" && !item.quantity.isInteger()) throw new Error(`Quantity for ${product.name} must be a whole number.`);
   }
@@ -35,7 +40,7 @@ export async function createOrder(
 
   const settings = await transaction.storeSettings.findUnique({ where: { id: 1 }, select: { taxRate: true } });
   const totals = calculateOrderTotals(input.items.map((item) => ({
-    unitPrice: productMap.get(item.productId)!.price,
+    unitPrice: options.lineOverrides?.get(item.productId)?.unitPrice ?? productMap.get(item.productId)!.price,
     quantity: item.quantity,
   })), input.discount, settings?.taxRate ?? 8);
   const paidAmount = input.paymentMethod === "CREDIT" ? input.paidAmount : totals.total;
@@ -55,7 +60,9 @@ export async function createOrder(
         type: "SALE",
         quantity: quantity(item.quantity).negated(),
         reason: "Sale",
-        note: "POS checkout",
+        note: source === "voice" ? "Voice sale" : "POS checkout",
+        source,
+        voiceDraftId: options.voiceDraftId,
       },
     });
   }
@@ -68,6 +75,7 @@ export async function createOrder(
       paymentMethod: input.paymentMethod,
       paidAmount,
       source,
+      voiceDraftId: options.voiceDraftId,
       subtotal: totals.subtotal,
       discount: totals.discount,
       tax: totals.tax,
@@ -77,9 +85,9 @@ export async function createOrder(
           const product = productMap.get(item.productId)!;
           return {
             productId: product.id,
-            productName: product.name,
+            productName: options.lineOverrides?.get(item.productId)?.productName ?? product.name,
             quantity: item.quantity,
-            unitPrice: product.price,
+            unitPrice: options.lineOverrides?.get(item.productId)?.unitPrice ?? product.price,
             costPrice: product.costPrice,
           };
         }),
@@ -96,6 +104,7 @@ export async function createOrder(
         amount: totals.total.minus(paidAmount),
         orderId: order.id,
         source,
+        voiceDraftId: options.voiceDraftId,
         createdById: userId,
       },
     });

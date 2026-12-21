@@ -1,10 +1,11 @@
-import { ExpensePaymentMethod, OrderPaymentMethod, PaymentMethod, PrismaClient, PurchaseStatus } from "@prisma/client";
+import { ExpensePaymentMethod, OrderPaymentMethod, PaymentMethod, PrismaClient, PurchaseStatus, type ProductUnit } from "@prisma/client";
 import { hash } from "bcryptjs";
 import { calculateLineTotals, calculateOrderTotals, decimal } from "../src/lib/decimal-math";
+import { aliasRows } from "../src/server/services/aliases";
 
 const prisma = new PrismaClient();
 
-const products = [
+const products: { sku: string; name: string; category: string; price: number; costPrice: number; stock: number; image: string; unit?: ProductUnit }[] = [
   { sku: "NS-HOME-001", name: "Ceramic pour-over set", category: "Home", price: 42, costPrice: 18, stock: 18, image: "☕" },
   { sku: "NS-ACC-001", name: "Everyday tote bag", category: "Accessories", price: 28, costPrice: 10, stock: 7, image: "👜" },
   { sku: "NS-HOME-002", name: "Linen table runner", category: "Home", price: 36, costPrice: 14, stock: 24, image: "🪡" },
@@ -13,7 +14,24 @@ const products = [
   { sku: "NS-STAT-001", name: "Daily journal", category: "Stationery", price: 16, costPrice: 5, stock: 12, image: "📔" },
   { sku: "NS-ACC-002", name: "Woven market basket", category: "Accessories", price: 54, costPrice: 22, stock: 9, image: "🧺" },
   { sku: "NS-WELL-002", name: "Essential oil blend", category: "Wellness", price: 24, costPrice: 9, stock: 0, image: "🌿" },
+  { sku: "NS-GROC-001", name: "Chicken", category: "Grocery", price: 8.5, costPrice: 6, stock: 25, image: "🍗", unit: "KG" },
+  { sku: "NS-GROC-002", name: "Beef", category: "Grocery", price: 12, costPrice: 9, stock: 18, image: "🥩", unit: "KG" },
+  { sku: "NS-GROC-003", name: "Wheat flour", category: "Grocery", price: 2, costPrice: 1.4, stock: 40, image: "🌾", unit: "KG" },
+  { sku: "NS-GROC-004", name: "Sugar", category: "Grocery", price: 1.8, costPrice: 1.2, stock: 35, image: "🧂", unit: "KG" },
+  { sku: "NS-GROC-005", name: "Ghee", category: "Grocery", price: 7.5, costPrice: 5.5, stock: 15, image: "🫙", unit: "LITER" },
+  { sku: "NS-GROC-006", name: "Milk", category: "Grocery", price: 1.6, costPrice: 1.1, stock: 22, image: "🥛", unit: "LITER" },
+  { sku: "NS-GROC-007", name: "Eggs", category: "Grocery", price: 0.35, costPrice: 0.22, stock: 120, image: "🥚" },
 ];
+
+const productAliases: Record<string, string[]> = {
+  "NS-GROC-001": ["murghi", "مرغی"],
+  "NS-GROC-002": ["gosht", "گوشت"],
+  "NS-GROC-003": ["atta", "آٹا"],
+  "NS-GROC-004": ["cheeni", "چینی"],
+  "NS-GROC-005": ["ghee", "گھی"],
+  "NS-GROC-006": ["doodh", "دودھ"],
+  "NS-GROC-007": ["anday", "انڈے"],
+};
 
 const suppliers = [
   { name: "Meadow & Stone Supply", phone: "+1 415 555 0134", email: "hello@meadowstone.example", address: "San Francisco, CA" },
@@ -22,6 +40,12 @@ const suppliers = [
 ];
 
 const expenseCategoryNames = ["General", "Rent", "Salaries", "Electricity", "Internet", "Transport", "Maintenance", "Other"];
+const expenseCategoryAliases: Record<string, string[]> = {
+  General: ["gas"],
+  Rent: ["kiraya", "کرایہ"],
+  Salaries: ["tankhwah", "تنخواہ"],
+  Electricity: ["bijli"],
+};
 
 function requiredSeedPassword(name: string) {
   const password = process.env[name];
@@ -42,7 +66,7 @@ async function main() {
 
   for (const product of products) {
     const category = await prisma.category.findUniqueOrThrow({ where: { name: product.category } });
-    await prisma.product.upsert({
+    const savedProduct = await prisma.product.upsert({
       where: { sku: product.sku },
       create: {
         sku: product.sku,
@@ -53,6 +77,7 @@ async function main() {
         costPrice: decimal(product.costPrice),
         stock: decimal(product.stock),
         categoryId: category.id,
+        unit: product.unit ?? "PIECE",
       },
       update: {
         name: product.name,
@@ -61,9 +86,43 @@ async function main() {
         stock: decimal(product.stock),
         image: product.image,
         categoryId: category.id,
+        unit: product.unit ?? "PIECE",
       },
     });
+    const aliases = aliasRows(productAliases[product.sku] ?? []);
+    if (aliases.length) {
+      await prisma.productAlias.createMany({
+        data: aliases.map((alias) => ({ productId: savedProduct.id, ...alias })),
+        skipDuplicates: true,
+      });
+    }
   }
+
+  const systemCategory = await prisma.category.upsert({
+    where: { name: "General" },
+    create: { name: "General" },
+    update: {},
+  });
+  await prisma.product.upsert({
+    where: { sku: "SYSTEM-QUICK-SALE" },
+    create: {
+      sku: "SYSTEM-QUICK-SALE",
+      name: "Quick sale",
+      price: decimal("0.01"),
+      costPrice: decimal("0"),
+      stock: decimal("0"),
+      reorderLevel: decimal("0"),
+      trackStock: false,
+      isSystem: true,
+      categoryId: systemCategory.id,
+    },
+    update: {
+      name: "Quick sale",
+      trackStock: false,
+      isSystem: true,
+      categoryId: systemCategory.id,
+    },
+  });
 
   const admin = await prisma.user.upsert({
     where: { email: "admin@northstar.local" },
@@ -82,11 +141,18 @@ async function main() {
   });
 
   for (const name of expenseCategoryNames) {
-    await prisma.expenseCategory.upsert({
+    const category = await prisma.expenseCategory.upsert({
       where: { name },
       create: { name, isSystem: true },
       update: { isSystem: true },
     });
+    const aliases = aliasRows(expenseCategoryAliases[name] ?? []);
+    if (aliases.length) {
+      await prisma.expenseCategoryAlias.createMany({
+        data: aliases.map((alias) => ({ categoryId: category.id, ...alias })),
+        skipDuplicates: true,
+      });
+    }
   }
   await prisma.storeSettings.upsert({
     where: { id: 1 },

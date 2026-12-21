@@ -47,6 +47,15 @@ enum LedgerEntryType {
 enum OrderStatus {
   COMPLETED
   REFUNDED
+  VOIDED
+}
+
+enum VoiceDraftStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  EXPIRED
+  UNDONE
 }
 
 enum PurchaseStatus {
@@ -83,34 +92,39 @@ enum ExpensePaymentMethod {
 }
 
 model User {
-  id               String            @id @default(cuid())
-  name             String
-  email            String            @unique
-  passwordHash     String
-  role             UserRole          @default(CASHIER)
-  orders           Order[]
-  stockMovements   StockMovement[]
-  createdExpenses  Expense[]
-  customerPayments CustomerPayment[]
-  ledgerEntries    LedgerEntry[]
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
+  id                 String            @id @default(cuid())
+  name               String
+  email              String            @unique
+  passwordHash       String
+  role               UserRole          @default(CASHIER)
+  orders             Order[]
+  stockMovements     StockMovement[]
+  createdExpenses    Expense[]
+  customerPayments   CustomerPayment[]
+  ledgerEntries      LedgerEntry[]
+  createdVoiceDrafts VoiceDraft[]      @relation("VoiceDraftCreator")
+  undoneVoiceDrafts  VoiceDraft[]      @relation("VoiceDraftUndoer")
+  voiceRequests      VoiceRequestLog[]
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
 
   @@map("users")
 }
 
 model Customer {
-  id        String            @id @default(cuid())
-  name      String
-  phone     String?
-  archived  Boolean           @default(false)
-  source    String            @default("pos") @db.VarChar(16)
-  aliases   CustomerAlias[]
-  orders    Order[]
-  payments  CustomerPayment[]
-  ledger    LedgerEntry[]
-  createdAt DateTime          @default(now())
-  updatedAt DateTime          @updatedAt
+  id             String            @id @default(cuid())
+  name           String
+  phone          String?
+  archived       Boolean           @default(false)
+  openingBalance Decimal           @default(0) @db.Decimal(10, 2)
+  source         String            @default("pos") @db.VarChar(16)
+  voiceDraftId   String?           @unique @db.Char(36)
+  aliases        CustomerAlias[]
+  orders         Order[]
+  payments       CustomerPayment[]
+  ledger         LedgerEntry[]
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
 
   @@index([name, archived])
   @@index([phone, archived])
@@ -151,6 +165,7 @@ model Product {
   reorderLevel   Decimal         @default(5) @db.Decimal(12, 3)
   unit           ProductUnit     @default(PIECE)
   trackStock     Boolean         @default(true)
+  isSystem       Boolean         @default(false)
   isActive       Boolean         @default(true)
   categoryId     Int
   category       Category        @relation(fields: [categoryId], references: [id], onDelete: Restrict)
@@ -188,6 +203,7 @@ model Order {
   paymentMethod OrderPaymentMethod
   paidAmount    Decimal            @default(0) @db.Decimal(10, 2)
   source        String             @default("pos") @db.VarChar(16)
+  voiceDraftId  String?            @unique @db.Char(36)
   status        OrderStatus        @default(COMPLETED)
   refundedAt    DateTime?
   subtotal      Decimal            @db.Decimal(10, 2)
@@ -292,16 +308,18 @@ model SupplierPayment {
 }
 
 model StockMovement {
-  id        String            @id @default(cuid())
-  productId Int
-  product   Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
-  userId    String?
-  user      User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
-  type      StockMovementType
-  quantity  Decimal           @db.Decimal(12, 3)
-  reason    String
-  note      String?
-  createdAt DateTime          @default(now())
+  id           String            @id @default(cuid())
+  productId    Int
+  product      Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  userId       String?
+  user         User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  type         StockMovementType
+  quantity     Decimal           @db.Decimal(12, 3)
+  reason       String
+  note         String?
+  source       String            @default("pos") @db.VarChar(16)
+  voiceDraftId String?           @db.Char(36)
+  createdAt    DateTime          @default(now())
 
   @@index([productId, createdAt])
   @@map("stock_movements")
@@ -333,36 +351,40 @@ model ExpenseCategoryAlias {
 }
 
 model CustomerPayment {
-  id          String                @id @default(cuid())
-  customerId  String
-  customer    Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  amount      Decimal               @db.Decimal(10, 2)
-  method      CustomerPaymentMethod
-  note        String?               @db.VarChar(500)
-  createdById String
-  createdBy   User                  @relation(fields: [createdById], references: [id], onDelete: Restrict)
-  source      String                @default("pos") @db.VarChar(16)
-  ledger      LedgerEntry?
-  createdAt   DateTime              @default(now())
+  id           String                @id @default(cuid())
+  customerId   String
+  customer     Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  amount       Decimal               @db.Decimal(10, 2)
+  method       CustomerPaymentMethod
+  note         String?               @db.VarChar(500)
+  createdById  String
+  createdBy    User                  @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  source       String                @default("pos") @db.VarChar(16)
+  voiceDraftId String?               @unique @db.Char(36)
+  voidedAt     DateTime?
+  voidedById   String?
+  ledger       LedgerEntry?
+  createdAt    DateTime              @default(now())
 
   @@index([customerId, createdAt])
   @@map("customer_payments")
 }
 
 model LedgerEntry {
-  id          String           @id @default(cuid())
-  customerId  String
-  customer    Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  type        LedgerEntryType
-  amount      Decimal          @db.Decimal(10, 2)
-  orderId     String?
-  order       Order?           @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  paymentId   String?          @unique
-  payment     CustomerPayment? @relation(fields: [paymentId], references: [id], onDelete: Restrict)
-  source      String           @default("pos") @db.VarChar(16)
-  createdById String
-  createdBy   User             @relation(fields: [createdById], references: [id], onDelete: Restrict)
-  createdAt   DateTime         @default(now())
+  id           String           @id @default(cuid())
+  customerId   String
+  customer     Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  type         LedgerEntryType
+  amount       Decimal          @db.Decimal(10, 2)
+  orderId      String?
+  order        Order?           @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  paymentId    String?          @unique
+  payment      CustomerPayment? @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  source       String           @default("pos") @db.VarChar(16)
+  voiceDraftId String?          @db.Char(36)
+  createdById  String
+  createdBy    User             @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt    DateTime         @default(now())
 
   @@index([customerId, createdAt])
   @@index([orderId])
@@ -373,6 +395,7 @@ model Expense {
   id                 String               @id @default(cuid())
   date               DateTime             @default(now())
   source             String               @default("pos") @db.VarChar(16)
+  voiceDraftId       String?              @unique @db.Char(36)
   categoryId         Int
   category           ExpenseCategory      @relation(fields: [categoryId], references: [id], onDelete: Restrict)
   amount             Decimal              @db.Decimal(10, 2)
@@ -385,9 +408,42 @@ model Expense {
   createdBy          User?                @relation(fields: [createdById], references: [id], onDelete: SetNull)
   createdAt          DateTime             @default(now())
   updatedAt          DateTime             @updatedAt
+  voidedAt           DateTime?
+  voidedById         String?
 
   @@index([date, categoryId])
   @@map("expenses")
+}
+
+model VoiceDraft {
+  id          String           @id @default(uuid()) @db.Char(36)
+  userId      String
+  user        User             @relation("VoiceDraftCreator", fields: [userId], references: [id], onDelete: Restrict)
+  action      String           @db.VarChar(32)
+  payload     String?          @db.LongText
+  auditData   String?          @db.LongText
+  status      VoiceDraftStatus @default(PENDING)
+  expiresAt   DateTime
+  createdAt   DateTime         @default(now())
+  confirmedAt DateTime?
+  resultRef   String?          @db.VarChar(191)
+  undoneAt    DateTime?
+  undoneById  String?
+  undoneBy    User?            @relation("VoiceDraftUndoer", fields: [undoneById], references: [id], onDelete: SetNull)
+
+  @@index([userId, status, createdAt])
+  @@index([expiresAt])
+  @@map("voice_drafts")
+}
+
+model VoiceRequestLog {
+  id        Int      @id @default(autoincrement())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@map("voice_request_logs")
 }
 
 model RecurringExpense {

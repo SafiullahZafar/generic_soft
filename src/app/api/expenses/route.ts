@@ -16,6 +16,7 @@ export async function GET(request: Request) {
     const to = searchParams.get("to");
     const expenses = await prisma.expense.findMany({
       where: {
+        voidedAt: null,
         ...(Number.isInteger(categoryId) && categoryId > 0 ? { categoryId } : {}),
         ...(from || to ? { date: { ...(from ? { gte: new Date(from) } : {}), ...(to ? { lte: new Date(to) } : {}) } } : {}),
       },

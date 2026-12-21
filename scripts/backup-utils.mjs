@@ -9,6 +9,8 @@ const Decimal = Prisma.Decimal;
 
 export const backupModels = [
   ["users", "user"],
+  ["voiceDrafts", "voiceDraft"],
+  ["voiceRequestLogs", "voiceRequestLog"],
   ["categories", "category"],
   ["customers", "customer"],
   ["customerAliases", "customerAlias"],
@@ -32,6 +34,8 @@ export const backupModels = [
 
 export const databaseTableNames = {
   users: "users",
+  voiceDrafts: "voice_drafts",
+  voiceRequestLogs: "voice_request_logs",
   categories: "categories",
   customers: "customers",
   customerAliases: "customer_aliases",
@@ -60,10 +64,13 @@ const optionalPhase1Tables = new Set([
   "ledgerEntries",
   "productAliases",
   "expenseCategoryAliases",
+  "voiceDrafts",
+  "voiceRequestLogs",
 ]);
 
 const decimalFields = {
   products: ["price", "costPrice", "stock", "reorderLevel"],
+  customers: ["openingBalance"],
   orders: ["subtotal", "discount", "tax", "total", "paidAmount"],
   orderItems: ["quantity", "unitPrice", "costPrice"],
   suppliers: ["balanceOwed"],
@@ -81,7 +88,7 @@ const decimalFields = {
 const booleanFields = {
   users: [],
   categories: [],
-  products: ["isActive", "trackStock"],
+  products: ["isActive", "trackStock", "isSystem"],
   customers: ["archived"],
   orders: [],
   orderItems: [],
@@ -98,6 +105,8 @@ const booleanFields = {
 
 export const restoreOrder = [
   "users",
+  "voiceDrafts",
+  "voiceRequestLogs",
   "categories",
   "customers",
   "suppliers",
@@ -128,6 +137,20 @@ export function canonicalizeTables(tables) {
 
 export function normalizeDatabaseRows(tableName, rows, databaseColumns) {
   const columns = new Set(databaseColumns);
+  const defaults = {
+    customers: { openingBalance: "0.00", voiceDraftId: null },
+    products: { isSystem: false },
+    orders: { voiceDraftId: null },
+    stockMovements: { source: "pos", voiceDraftId: null },
+    customerPayments: { voiceDraftId: null, voidedAt: null, voidedById: null },
+    ledgerEntries: { voiceDraftId: null },
+    expenses: { voiceDraftId: null, voidedAt: null, voidedById: null },
+  }[tableName] ?? {};
+  for (const [column, value] of Object.entries(defaults)) {
+    if (columns.has(column)) continue;
+    columns.add(column);
+    rows = rows.map((row) => ({ ...row, [column]: value }));
+  }
   if (tableName === "products" && !columns.has("unit")) {
     columns.add("unit");
     rows = rows.map((row) => ({ ...row, unit: "PIECE" }));
@@ -296,13 +319,28 @@ export async function restoreSnapshotRowsWithSql(prisma, tables, { requireLegacy
         (tables.orders ?? []).some((order) =>
           (Object.hasOwn(order, "customerId") && order.customerId !== null) ||
           order.paymentMethod === "CREDIT" ||
+          order.status === "VOIDED" ||
+          (Object.hasOwn(order, "voiceDraftId") && order.voiceDraftId !== null) ||
           (Object.hasOwn(order, "source") && order.source !== "pos") ||
           (Object.hasOwn(order, "paidAmount") &&
             new Decimal(String(order.paidAmount)).neq(String(order.total)))) ||
-        (tables.products ?? []).some((product) => product.trackStock === false) ||
+        (tables.products ?? []).some((product) => product.trackStock === false || product.isSystem === true) ||
+        (tables.customers ?? []).some((customer) =>
+          (Object.hasOwn(customer, "openingBalance") && !new Decimal(String(customer.openingBalance)).isZero()) ||
+          (Object.hasOwn(customer, "voiceDraftId") && customer.voiceDraftId !== null)) ||
+        (tables.voiceDrafts ?? []).length > 0 ||
+        (tables.voiceRequestLogs ?? []).length > 0 ||
+        (tables.stockMovements ?? []).some((movement) => movement.source === "voice") ||
+        (tables.customerPayments ?? []).some((payment) =>
+          (Object.hasOwn(payment, "voiceDraftId") && payment.voiceDraftId !== null) ||
+          (Object.hasOwn(payment, "voidedAt") && payment.voidedAt !== null)) ||
+        (tables.ledgerEntries ?? []).some((entry) => Object.hasOwn(entry, "voiceDraftId") && entry.voiceDraftId !== null) ||
+        (tables.expenses ?? []).some((expense) =>
+          (Object.hasOwn(expense, "voiceDraftId") && expense.voiceDraftId !== null) ||
+          (Object.hasOwn(expense, "voidedAt") && expense.voidedAt !== null)) ||
         (tables.expenses ?? []).some((expense) =>
           Object.hasOwn(expense, "source") && expense.source !== "pos")) {
-      throw new Error("Pre-Phase 0 restore cannot preserve Phase 1 customer, credit, or non-POS records.");
+      throw new Error("Pre-Phase 0 restore cannot preserve customer-credit or voice-created records.");
     }
 
     const productColumns = tableColumns.get("products") ?? [];
@@ -354,9 +392,13 @@ export async function restoreSnapshotRowsWithSql(prisma, tables, { requireLegacy
       const extraFields = new Set(rows.flatMap((row) =>
         Object.keys(row).filter((key) => !allowedColumns.has(key))));
       const legacyFields = {
-        products: new Set(["unit", "trackStock"]),
-        orders: new Set(["customerId", "paidAmount", "source"]),
-        expenses: new Set(["source"]),
+        customers: new Set(["openingBalance", "voiceDraftId"]),
+        products: new Set(["unit", "trackStock", "isSystem"]),
+        orders: new Set(["customerId", "paidAmount", "source", "voiceDraftId"]),
+        stockMovements: new Set(["source", "voiceDraftId"]),
+        customerPayments: new Set(["voiceDraftId", "voidedAt", "voidedById"]),
+        ledgerEntries: new Set(["voiceDraftId"]),
+        expenses: new Set(["source", "voiceDraftId", "voidedAt", "voidedById"]),
       }[tableName] ?? new Set();
       if (extraFields.size && !(requireLegacySchema &&
           [...extraFields].every((field) => legacyFields.has(field)))) {

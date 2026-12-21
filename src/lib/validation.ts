@@ -27,6 +27,7 @@ export const productInput = z.object({
   stock: boundedQuantityInput,
   reorderLevel: boundedQuantityInput.default(new Prisma.Decimal(5)),
   unit: z.enum(["KG", "PIECE", "LITER"]).default("PIECE"),
+  aliases: z.array(z.string().trim().min(1).max(160)).max(30).default([]),
   category: z.string().trim().min(1).max(80),
 }).superRefine((product, context) => {
   if (product.unit === "PIECE" && (!product.stock.isInteger() || !product.reorderLevel.isInteger())) {
@@ -36,6 +37,10 @@ export const productInput = z.object({
 
 export const productCategoryInput = z.object({
   name: z.string().trim().min(1).max(80),
+});
+
+export const aliasesInput = z.object({
+  aliases: z.array(z.string().trim().min(1).max(160)).max(30),
 });
 
 export const userInput = z.object({
@@ -88,6 +93,73 @@ export const customerPaymentInput = z.object({
   amount: boundedMoneyInput.refine((value) => value.isPositive(), "Amount must be greater than zero."),
   method: z.enum(["CASH", "CARD", "BANK_TRANSFER", "OTHER"]),
   note: z.string().trim().max(500).optional(),
+});
+
+const voiceActionSchema = z.enum([
+  "add_bill",
+  "add_expense",
+  "add_credit",
+  "receive_payment",
+  "add_customer",
+  "check_balance",
+  "daily_summary",
+  "unknown",
+]);
+
+export const voiceBrainResponseSchema = z.object({
+  provider: z.string().max(120).optional(),
+  result: z.object({
+    action: voiceActionSchema,
+    amount: decimalString.nullable().optional(),
+    customer: z.string().trim().max(160).nullable().optional(),
+    items: z.array(z.object({
+      name: z.string().trim().min(1).max(160),
+      quantity: decimalString,
+      unit: z.string().trim().min(1).max(24).default("piece"),
+      price: decimalString.nullable().optional(),
+    })).max(100).default([]),
+    note: z.string().trim().max(500).nullable().optional(),
+    date: z.string().max(80).nullable().optional(),
+    language: z.string().max(16).optional(),
+    confidence: z.number().finite().min(0).max(1).optional(),
+    needs_review: z.boolean().default(false),
+    confirm_text: z.string().trim().max(1000).default("Please review and confirm."),
+  }),
+  transcript: z.string().max(2000).optional(),
+  stt_provider: z.string().max(120).optional(),
+  llm_provider: z.string().max(120).optional(),
+});
+
+export const voiceCommandTextSchema = z.object({
+  text: z.string().trim().min(1).max(2000),
+});
+
+export const voiceDraftIdSchema = z.object({
+  draftId: z.string().uuid(),
+});
+
+export const voiceReadChoiceSchema = z.object({
+  action: z.literal("check_balance"),
+  customerId: z.string().trim().min(1).max(191),
+});
+
+export const voiceConfirmInputSchema = z.object({
+  draftId: z.string().uuid(),
+  choices: z.object({
+    customerId: z.string().trim().min(1).max(191).optional(),
+    createCustomerName: z.string().trim().min(1).max(160).optional(),
+    amount: boundedMoneyInput.optional(),
+    note: z.string().trim().max(500).optional(),
+    date: z.string().datetime().optional(),
+    categoryId: z.coerce.number().int().positive().optional(),
+    reviewed: z.boolean().optional(),
+    items: z.array(z.object({
+      productId: z.coerce.number().int().positive(),
+      quantity: boundedQuantityInput.refine((value) => value.isPositive() && value.lte(1000), "Quantity must be positive and no greater than 1000."),
+      unit: z.string().trim().min(1).max(24).optional(),
+      unitPrice: boundedMoneyInput.optional(),
+    })).max(100).optional(),
+  }).optional().default({}),
 });
 
 export const supplierInput = z.object({
@@ -150,6 +222,7 @@ export const expenseInput = z.object({
 
 export const expenseCategoryInput = z.object({
   name: z.string().trim().min(1).max(80),
+  aliases: z.array(z.string().trim().min(1).max(160)).max(30).default([]),
 });
 
 export const logoDataUrlPattern = /^data:(image\/(?:png|jpeg|webp|gif|avif));base64,([A-Za-z0-9+/]+={0,2})$/i;

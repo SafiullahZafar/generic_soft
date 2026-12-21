@@ -35,7 +35,7 @@ export async function POST(request: Request) {
     const purchase = await prisma.$transaction(async (transaction) => {
       const supplier = await transaction.supplier.findFirst({ where: { id: input.supplierId, isActive: true } });
       if (!supplier) throw new Error("Supplier not found.");
-      const products = await transaction.product.findMany({ where: { id: { in: input.items.map((item) => item.productId) }, isActive: true } });
+      const products = await transaction.product.findMany({ where: { id: { in: input.items.map((item) => item.productId) }, isActive: true, isSystem: false } });
       if (products.length !== input.items.length) throw new Error("One or more products are unavailable.");
       const productMap = new Map(products.map((product) => [product.id, product]));
       if (input.items.some((item) => productMap.get(item.productId)?.unit === "PIECE" && !item.quantity.isInteger())) {

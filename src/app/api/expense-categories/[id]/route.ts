@@ -1,6 +1,7 @@
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, expenseCategoryInput } from "@/lib/validation";
+import { aliasRows } from "@/server/services/aliases";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -11,7 +12,14 @@ export async function PATCH(request: Request, context: RouteContext) {
     const id = Number((await context.params).id);
     if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "Invalid category id." }, { status: 400 });
     const input = expenseCategoryInput.parse(await request.json());
-    const category = await prisma.expenseCategory.update({ where: { id }, data: input });
+    const category = await prisma.expenseCategory.update({
+      where: { id },
+      data: {
+        name: input.name,
+        aliases: { deleteMany: {}, create: aliasRows(input.aliases) },
+      },
+      include: { aliases: true },
+    });
     return Response.json({ category });
   } catch (error) {
     return errorResponse(error);

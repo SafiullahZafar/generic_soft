@@ -87,7 +87,7 @@ For a confirmed development migration, use `npm run db:migrate:deploy`. It displ
 
 To compare the real backup against the old and Phase 0 schemas using only the guarded test database, run `npm run db:rehearse -- "backups\\<backup-file>.json"`. The rehearsal resets only `DATABASE_URL_TEST`, applies the pre-Phase 0 migrations, restores the backup there, runs Phase 0 migrations, and compares totals and report queries. It never uses `DATABASE_URL` for connections.
 
-**The Phase 1 customer-credit migration is applied to the current development database, and the Prisma client was generated successfully.** Do not start the dev server if the database schema and generated client are out of sync; use the guarded backup-and-migration procedure above before applying any future migration.
+The customer-credit migration is applied to the current development database. The voice-support migration is still pending there, while the generated Prisma client matches the new schema. **Do not start the dev server against the old development schema.** Finish the guarded backup-and-migration procedure above, verify its totals and migration status, and only then start the server.
 
 ### Release checklist
 
@@ -108,6 +108,23 @@ The seed creates `admin@northstar.local`, `manager@northstar.local`, and `cashie
 - **Business settings:** business identity, address, phone, currency, tax rate, and logo; logo appears in the sidebar, printed receipts, and printable reports.
 - **Role-based access:** Admin, Manager, and Cashier menus and API permissions. Managers can manage operations and reports but cannot access Settings or user administration.
 - **Responsive UI:** dark scrollable desktop sidebar and fixed mobile bottom navigation with the lime accent `#D2FF4C`.
+- **Voice assistant:** server-side voice-brain gateway, review-before-save drafts, Urdu voice capture and customer matching, and time-limited undo for voice-created records.
+
+### Voice assistant configuration and operation
+
+Voice is disabled unless `VOICE_ENABLED=true` and all of `VOICE_BRAIN_URL`, `VOICE_BRAIN_KEY`, and `VOICE_CLIENT_ID` are configured on the server. The browser only calls this POS app's `/api/voice/*` routes; it never receives the internal key or client ID. Audio requests always use `language="ur"` when forwarded to voice-brain. The UI offers English and Urdu, with RTL layout and a locally bundled Noto Naskh Arabic font for Urdu.
+
+The user can record up to 12 seconds or type a request. The app validates the voice-brain response, resolves names and products, and stores a five-minute draft; **no business record is created until the user reviews and confirms it**. Ambiguous matches, missing details, price overrides, and unit conversions must be resolved first. `check_balance` and `daily_summary` are read-only. Voice cannot issue refunds, delete records, or adjust stock. Voice-created records can be undone by the confirming user for two minutes after an explicit confirmation; afterward the normal permission-controlled workflows apply.
+
+Audio is limited by `VOICE_MAX_AUDIO_BYTES` (default 1,000,000 bytes) and accepted types are WebM, Ogg, MP4/M4A, MP3, and WAV. Audio and transcripts are not stored. Draft payload and edit-audit data are set to NULL after 24 hours; run the cleanup script hourly, for example:
+
+```cron
+0 * * * * cd /srv/generic_soft && /usr/bin/node scripts/purge-voice-drafts.mjs
+```
+
+Set `VOICE_MAX_AMOUNT` (default `200000`), `VOICE_MAX_PER_MINUTE` (default `6`), and `VOICE_MAX_PER_HOUR` (default `120`) to tune server-side limits. The per-user rate limit is stored in the database and works across app instances. Production voice-brain URLs must use HTTPS unless the service uses a private network address; a local VPS deployment can run voice-brain on `127.0.0.1:8001`.
+
+For VPS deployment, run the POS app and MySQL on the server, run voice-brain bound to `127.0.0.1` (not a public interface), and put the POS app behind a reverse proxy that terminates HTTPS. Configure the voice environment variables in the server's environment, keep `VOICE_BRAIN_KEY` private, and leave voice disabled until connectivity and permissions have been tested.
 
 ## Available scripts
 
@@ -146,5 +163,8 @@ All business endpoints require the HTTP-only session cookie created by login. In
 | `/logo` | Public image response for the saved business logo |
 | `/api/reports?from=...&to=...` | Sales, purchasing, supplier, expense, valuation, and P&L data |
 | `/api/reports/receivables` | Customer balances and receivables |
+| `/api/voice/command`, `/api/voice/confirm`, `/api/voice/cancel`, `/api/voice/read`, `/api/voice/undo`, `/api/voice/status` | Authenticated voice gateway, review drafts, read-only queries, and undo |
+
+Voice roles follow the existing permission helper: Cashiers may create bills, credit sales, and receive payments, and may query balances and daily summaries. Managers and Admins may also create expenses and customers. The system keeps only draft status, action, result reference, and timestamps after the 24-hour payload purge.
 
 Sales, purchase receiving, stock adjustments, refunds, and purchase returns use Prisma transactions so related stock and financial records succeed or roll back together. The schema and sample data are in `prisma/schema.prisma` and `prisma/seed.ts`. Tailwind v4 defines the single accent token in `src/app/globals.css`.

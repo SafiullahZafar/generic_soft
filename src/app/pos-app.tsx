@@ -47,11 +47,13 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import type { Prisma } from "@prisma/client";
 import { calculateOrderTotals, decimal, money as roundMoney } from "@/lib/decimal-math";
 import CustomerWorkspace from "./customers/customer-workspace";
+import VoiceAliasSettings from "./voice/voice-settings";
+import VoiceAssistant, { type VoiceLanguage } from "./voice/voice-assistant";
 
 type Product = {
   id: number;
@@ -65,6 +67,7 @@ type Product = {
   reorderLevel: number;
   unit: "KG" | "PIECE" | "LITER";
   emoji: string;
+  aliases: string[];
 };
 
 type Order = {
@@ -101,16 +104,17 @@ type ApiProduct = {
   unit: "KG" | "PIECE" | "LITER";
   image: string | null;
   category: { name: string };
+  aliases: { alias: string }[];
 };
 type ProductCategory = { id: number; name: string; productCount: number };
 type ApiCategory = { id: number; name: string; _count: { products: number } };
 type ManagedUser = { id: string; name: string; email: string; role: AppRole; createdAt: string };
 type DashboardData = {
-  today: { sales: number; expenses: number; costOfGoods: number; totalOrders: number; products: number; lowStock: number };
-  series: { date: string; sales: number; expenses: number }[];
-  topProducts: { name: string; units: number; sales: number }[];
-  categories: { name: string; sales: number }[];
-  period: { sales: number; expenses: number; costOfGoods: number; orderCount: number; allTimeSales: number };
+  today: { sales: string; expenses: string; costOfGoods: string; totalOrders: number; products: number; lowStock: number };
+  series: { date: string; sales: string; expenses: string }[];
+  topProducts: { name: string; units: string; sales: string }[];
+  categories: { name: string; sales: string }[];
+  period: { sales: string; expenses: string; costOfGoods: string; orderCount: number; allTimeSales: string };
 };
 
 type ApiSupplier = { id: number; name: string; phone: string | null; email: string | null; address: string | null; balanceOwed: string | number };
@@ -167,22 +171,22 @@ type ApiOrder = {
 type ApiReport = {
   summary: {
     orders: number;
-    grossRevenue: number;
-    estimatedProfit: number;
-    purchases: number;
-    expenseTotal: number;
-    costOfGoods: number;
-    netProfit: number;
-    stockValue: number;
+    grossRevenue: string;
+    estimatedProfit: string;
+    purchases: string;
+    expenseTotal: string;
+    costOfGoods: string;
+    netProfit: string;
+    stockValue: string;
   };
-  products: { name: string; category: string; unitsSold: number; revenue: number; estimatedProfit: number }[];
-  categories: { category: string; unitsSold: number; revenue: number }[];
-  salesByDay: Record<string, number>;
-  purchases: { invoiceNumber: string; supplier: string; date: string; status: string; total: number; paymentStatus: string }[];
-  supplierBalances: { id: number; name: string; balanceOwed: number }[];
-  expenses: { id: string; date: string; category: string; amount: number; description: string }[];
-  expensesByCategory: { category: string; amount: number }[];
-  stockValuation: { id: number; name: string; sku: string; category: string; quantity: number; unitCost: number; value: number }[];
+  products: { name: string; category: string; unitsSold: string; revenue: string; costOfGoods: string; estimatedProfit: string }[];
+  categories: { category: string; unitsSold: string; revenue: string }[];
+  salesByDay: Record<string, string>;
+  purchases: { invoiceNumber: string; supplier: string; date: string; status: string; total: string; paymentStatus: string }[];
+  supplierBalances: { id: number; name: string; balanceOwed: string }[];
+  expenses: { id: string; date: string; category: string; amount: string; description: string }[];
+  expensesByCategory: { category: string; amount: string }[];
+  stockValuation: { id: number; name: string; sku: string; category: string; quantity: string; unitCost: string; value: string }[];
 };
 type ApiReceivables = {
   customers: { id: string; name: string; phone: string | null; balance: string | number }[];
@@ -231,6 +235,24 @@ const pageForRoute = Object.fromEntries(
   Object.entries(pageRoutes).map(([page, route]) => [route, page]),
 ) as Record<string, Page>;
 
+const voicePreferenceEvent = "pos-voice-preference-change";
+function subscribeVoicePreferences(onChange: () => void) {
+  window.addEventListener(voicePreferenceEvent, onChange);
+  return () => window.removeEventListener(voicePreferenceEvent, onChange);
+}
+function getVoiceLanguagePreference(): VoiceLanguage {
+  return window.localStorage.getItem("pos-voice-language") === "ur" ? "ur" : "en";
+}
+function getSpeakRepliesPreference() {
+  return window.localStorage.getItem("pos-speak-voice-replies") === "true";
+}
+function saveVoicePreference(key: string, value: string) {
+  window.localStorage.setItem(key, value);
+  window.dispatchEvent(new Event(voicePreferenceEvent));
+}
+function getDefaultVoiceLanguage(): VoiceLanguage { return "en"; }
+function getDefaultSpeakReplies() { return false; }
+
 const rolePages: Record<AppRole, Page[]> = {
   ADMIN: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Categories", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports", "Settings", "Users"],
   MANAGER: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports"],
@@ -255,6 +277,7 @@ const fromApiProduct = (product: ApiProduct): Product => ({
   stock: Number(product.stock),
   unit: product.unit,
   emoji: product.image ?? "📦",
+  aliases: product.aliases.map((alias) => alias.alias),
 });
 const fromApiSupplier = (supplier: ApiSupplier): Supplier => ({
   id: supplier.id,
@@ -465,6 +488,14 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   });
   const [databaseRole, setDatabaseRole] = useState<AppRole | null>(null);
   const [profileName, setProfileName] = useState("");
+  const voiceLanguage = useSyncExternalStore(subscribeVoicePreferences, getVoiceLanguagePreference, getDefaultVoiceLanguage);
+  const speakVoiceReplies = useSyncExternalStore(subscribeVoicePreferences, getSpeakRepliesPreference, getDefaultSpeakReplies);
+  const setVoiceLanguage = useCallback((language: VoiceLanguage) => {
+    saveVoicePreference("pos-voice-language", language);
+  }, []);
+  const setSpeakVoiceReplies = useCallback((enabled: boolean) => {
+    saveVoicePreference("pos-speak-voice-replies", String(enabled));
+  }, []);
   const [greeting, setGreeting] = useState("Hello");
   const [todayLabel, setTodayLabel] = useState("TODAY");
   const [todayShortLabel, setTodayShortLabel] = useState("");
@@ -577,8 +608,19 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [ordersPage, setOrdersPage] = useState(1);
   const [productsPage, setProductsPage] = useState(1);
 
-  const money = (amount: number | string | Prisma.Decimal) => new Intl.NumberFormat("en-US", { style: "currency", currency: storeSettings.currency })
-    .format(typeof amount === "number" ? amount : decimal(amount).toNumber());
+  useEffect(() => {
+    document.documentElement.lang = voiceLanguage === "ur" ? "ur" : "en";
+    document.documentElement.dir = voiceLanguage === "ur" ? "rtl" : "ltr";
+  }, [voiceLanguage]);
+
+  const money = (amount: number | string | Prisma.Decimal) => {
+    const formatted = roundMoney(typeof amount === "number" ? String(amount) : amount).toFixed(2);
+    const negative = formatted.startsWith("-");
+    const [integer, fraction] = (negative ? formatted.slice(1) : formatted).split(".");
+    const currencySymbol = new Intl.NumberFormat("en-US", { style: "currency", currency: storeSettings.currency })
+      .formatToParts(0).find((part) => part.type === "currency")?.value ?? storeSettings.currency;
+    return `${negative ? "-" : ""}${currencySymbol}${BigInt(integer).toLocaleString("en-US")}.${fraction}`;
+  };
   const categories = useMemo(() => ["All items", ...productCategories.map((item) => item.name)], [productCategories]);
   const cartTotals = calculateOrderTotals(
     cart.map(({ product, quantity }) => ({ unitPrice: product.priceDecimal, quantity: String(quantity) })),
@@ -589,7 +631,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const tax = cartTotals.tax;
   const cartTotal = cartTotals.total;
   const lowStock = products.filter((product) => product.stock <= product.reorderLevel).length;
-  const totalExpenses = dashboardData?.today.expenses ?? 0;
+  const totalExpenses = dashboardData?.today.expenses ?? "0.00";
   const totalPurchases = purchases.filter((purchase) => purchase.status !== "CANCELLED").reduce((sum, purchase) => sum + purchase.total, 0);
   const filteredPurchases = purchases.filter((purchase) =>
     (purchaseStatusFilter === "ALL" || purchase.status === purchaseStatusFilter) &&
@@ -633,23 +675,25 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const visibleMovements = inventoryMovements.slice((movementsCurrentPage - 1) * 10, movementsCurrentPage * 10);
   const suppliersCurrentPage = Math.min(pageNumber, suppliersPageCount);
   const visibleSuppliers = suppliers.filter((supplier) => `${supplier.name} ${supplier.email} ${supplier.phone}`.toLowerCase().includes(tableSearch.toLowerCase())).slice((suppliersCurrentPage - 1) * 10, suppliersCurrentPage * 10);
-  const todaySales = dashboardData?.today.sales ?? 0;
-  const recentOrderRevenue = dashboardData?.period.allTimeSales ?? 0;
-  const reportSalesSeries = reportData ? Object.entries(reportData.salesByDay).map(([name, sales]) => ({ name: name.slice(5), sales })) : [];
+  const todaySales = dashboardData?.today.sales ?? "0.00";
+  const recentOrderRevenue = dashboardData?.period.allTimeSales ?? "0.00";
+  const reportSalesSeries = reportData ? Object.entries(reportData.salesByDay).map(([name, sales]) => ({ name: name.slice(5), sales: decimal(sales).toNumber() })) : [];
   const reportProductRows = reportData?.products ?? [];
   const reportCategoryRows = reportData?.categories ?? [];
-  const reportRevenue = reportData?.summary.grossRevenue ?? 0;
+  const reportRevenue = reportData?.summary.grossRevenue ?? "0.00";
   const reportOrderCount = reportData?.summary.orders ?? 0;
-  const reportProfit = reportData?.summary.estimatedProfit ?? 0;
+  const reportProfit = reportData?.summary.estimatedProfit ?? "0.00";
   const dashboardCategorySeries = (dashboardData?.categories ?? []).map((item, index) => ({
     name: item.name,
-    value: dashboardData?.period.sales ? (item.sales / dashboardData.period.sales) * 100 : 0,
+    value: decimal(dashboardData?.period.sales ?? 0).isZero()
+      ? 0
+      : decimal(item.sales).div(dashboardData?.period.sales ?? 1).mul(100).toNumber(),
     color: ["#D2FF4C", "#AEB0A8", "#D8D9D3", "#ECEDE8"][index % 4],
   }));
   const salesSeries = (dashboardData?.series ?? []).map((item) => ({
     name: new Date(`${item.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "numeric", day: "numeric" }),
-    sales: item.sales,
-    expenses: item.expenses,
+    sales: decimal(item.sales).toNumber(),
+    expenses: decimal(item.expenses).toNumber(),
   }));
   const productByName = new Map(products.map((product) => [product.name, product]));
   const categoryRows = productCategories.filter((item) => item.name.toLowerCase().includes(categorySearch.toLowerCase()));
@@ -1235,6 +1279,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             stock: draftStock || "0",
             reorderLevel: draftReorderLevel || "0",
             unit: draftUnit,
+            aliases: editingProduct?.aliases ?? [],
             image: editingProduct?.emoji ?? "📦",
           }),
         });
@@ -1685,7 +1730,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   function exportReportCsv() {
     const rows: string[][] = reportKind === "Sales"
       ? [["Product", "Category", "Units sold", "Revenue", "Estimated profit"], ...reportProductRows.map((product) => [
-        product.name, product.category, String(product.unitsSold), product.revenue.toFixed(2), product.estimatedProfit.toFixed(2),
+        product.name, product.category, product.unitsSold, product.revenue, product.estimatedProfit,
       ])]
       : reportKind === "Purchases"
         ? [["Invoice", "Supplier", "Date", "Status", "Payment status", "Total"], ...(reportData?.purchases ?? []).map((purchase) => [
@@ -1734,8 +1779,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
 
   function renderNavigation(mobile = false) {
     const mobilePages: Record<AppRole, Page[]> = {
-      ADMIN: ["Dashboard", "Sales", "Products", "Customers", "Reports", "Settings"],
-      MANAGER: ["Dashboard", "Sales", "Products", "Customers", "Reports", "Expenses"],
+      ADMIN: ["Dashboard", "Sales", "Products", "Reports", "Settings"],
+      MANAGER: ["Dashboard", "Sales", "Products", "Reports", "Expenses"],
       CASHIER: ["Dashboard", "Sales", "Products", "Customers", "Orders"],
     };
     const shown = mobile
@@ -1812,7 +1857,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             <div className="stats-grid">
               <button className="stat-card stat-card-primary" onClick={() => navigate("Orders")}><span className="stat-heading"><span>Today’s sales</span><span className="stat-icon dark-stat-icon"><Wallet size={17} /></span></span><span className="stat-value">{money(todaySales)}</span><span className="stat-note">Completed sales less refunds</span></button>
               <button className="stat-card" onClick={() => navigate("Expenses")} disabled={databaseRole === "CASHIER"}><span className="stat-heading"><span>Today’s expenses</span><span className="stat-icon"><Wallet size={17} /></span></span><span className="stat-value">{money(totalExpenses)}</span><span className="stat-note">Recorded today</span></button>
-              <button className="stat-card" onClick={() => navigate("Reports")} disabled={databaseRole === "CASHIER"}><span className="stat-heading"><span>Net profit today</span><span className="stat-icon"><BarChart3 size={17} /></span></span><span className="stat-value">{money(todaySales - (dashboardData?.today.costOfGoods ?? 0) - totalExpenses)}</span><span className="stat-note">Sales less cost of goods and expenses</span></button>
+              <button className="stat-card" onClick={() => navigate("Reports")} disabled={databaseRole === "CASHIER"}><span className="stat-heading"><span>Net profit today</span><span className="stat-icon"><BarChart3 size={17} /></span></span><span className="stat-value">{money(decimal(todaySales).minus(dashboardData?.today.costOfGoods ?? 0).minus(totalExpenses))}</span><span className="stat-note">Sales less cost of goods and expenses</span></button>
               <button className="stat-card" onClick={() => navigate("Orders")}><span className="stat-heading"><span>Total orders</span><span className="stat-icon"><ShoppingCart size={17} /></span></span><span className="stat-value">{dashboardData?.today.totalOrders ?? 0}</span><span className="stat-note">All recorded orders</span></button>
               <button className="stat-card" onClick={() => navigate("Products")}><span className="stat-heading"><span>Total products</span><span className="stat-icon"><Package size={17} /></span></span><span className="stat-value">{dashboardData?.today.products ?? products.length}</span><span className="stat-note">Active products</span></button>
               <button className="stat-card" onClick={() => navigate(databaseRole === "CASHIER" ? "Products" : "Inventory")}><span className="stat-heading"><span>Low stock</span><span className="stat-icon"><Activity size={17} /></span></span><span className="stat-value">{dashboardData?.today.lowStock ?? lowStock}<span className="stat-unit"> items</span></span><span className="stat-note">At or below reorder level</span></button>
@@ -1867,7 +1912,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             </aside></div>
           </div>}
 
-          {page === "Customers" && <CustomerWorkspace role={databaseRole ?? "ADMIN"} currency={storeSettings.currency} />}
+          {page === "Customers" && <CustomerWorkspace role={databaseRole ?? "ADMIN"} currency={storeSettings.currency} language={voiceLanguage} />}
 
           {page === "Products" && <div className="products-page">
             <SectionTitle eyebrow="INVENTORY" title="Your products" action={databaseRole === "CASHIER" ? undefined : <button className="button button-accent" onClick={() => startProductEdit(null)}><Plus size={16} />Add product</button>} />
@@ -1889,7 +1934,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
 
           {page === "Orders" && <div className="orders-page">
             <SectionTitle eyebrow="TRANSACTIONS" title="Orders" action={<button className="button button-outline" onClick={exportCsv}><Download size={15} />Export</button>} />
-            <div className="order-summary-cards"><div className="order-summary-card"><span className="summary-small-icon"><ShoppingBag size={16} /></span><span><small>Total orders</small><strong>{totalOrderCount}</strong></span></div><div className="order-summary-card"><span className="summary-small-icon"><Wallet size={16} /></span><span><small>Net revenue</small><strong>{money(recentOrderRevenue)}</strong></span></div><div className="order-summary-card"><span className="summary-small-icon"><Clock3 size={16} /></span><span><small>Average order</small><strong>{money(totalOrderCount ? recentOrderRevenue / totalOrderCount : 0)}</strong></span><span className="summary-caption">All recorded orders</span></div></div>
+            <div className="order-summary-cards"><div className="order-summary-card"><span className="summary-small-icon"><ShoppingBag size={16} /></span><span><small>Total orders</small><strong>{totalOrderCount}</strong></span></div><div className="order-summary-card"><span className="summary-small-icon"><Wallet size={16} /></span><span><small>Net revenue</small><strong>{money(recentOrderRevenue)}</strong></span></div><div className="order-summary-card"><span className="summary-small-icon"><Clock3 size={16} /></span><span><small>Average order</small><strong>{money(totalOrderCount ? decimal(recentOrderRevenue).div(totalOrderCount) : 0)}</strong></span><span className="summary-caption">All recorded orders</span></div></div>
             <section className="panel orders-table-panel"><div className="panel-heading orders-tools"><div><p className="eyebrow">ALL TRANSACTIONS</p><h2>Order history</h2></div><div className="table-toolbar"><label className="search-field"><Search size={15} /><input placeholder="Search order..." value={tableSearch} onChange={(event) => { setTableSearch(event.target.value); setOrdersPage(1); }} /></label><select className="select-small" value={orderStatusFilter} onChange={(event) => { setOrderStatusFilter(event.target.value); setOrdersPage(1); }} aria-label="Filter orders by status"><option value="ALL">All statuses</option><option value="COMPLETED">Completed</option><option value="REFUNDED">Refunded</option></select></div></div>{renderOrdersTable(filteredOrders)}<Pagination currentPage={ordersPage} pageCount={Math.max(1, Math.ceil(ordersTotalCount / 10))} onChange={setOrdersPage} /></section>
           </div>}
 
@@ -1939,14 +1984,14 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             {reportError && <p className="report-error" role="alert">{reportError}</p>}
             {reportLoading && <div className="loading-banner"><span />Updating report data…</div>}
             {reportKind === "Sales" && <>
-            <div className="report-stats"><div className="report-stat"><span>Total revenue</span><strong>{money(reportRevenue)}</strong><small>Sales less refunds in selected period</small></div><div className="report-stat"><span>Orders placed</span><strong>{reportOrderCount}</strong><small>Orders created in selected period</small></div><div className="report-stat"><span>Avg. order value</span><strong>{money(reportOrderCount ? reportRevenue / reportOrderCount : 0)}</strong><small>Net revenue per order</small></div><div className="report-stat"><span>Estimated profit</span><strong>{money(reportProfit)}</strong><small>Revenue less cost of goods</small></div></div>
+            <div className="report-stats"><div className="report-stat"><span>Total revenue</span><strong>{money(reportRevenue)}</strong><small>Sales less refunds in selected period</small></div><div className="report-stat"><span>Orders placed</span><strong>{reportOrderCount}</strong><small>Orders created in selected period</small></div><div className="report-stat"><span>Avg. order value</span><strong>{money(reportOrderCount ? decimal(reportRevenue).div(reportOrderCount) : 0)}</strong><small>Net revenue per order</small></div><div className="report-stat"><span>Estimated profit</span><strong>{money(reportProfit)}</strong><small>Revenue less cost of goods</small></div></div>
             <div className="reports-charts"><section className="panel report-chart-panel"><div className="panel-heading"><div><p className="eyebrow">REVENUE TRENDS</p><h2>Sales over time</h2></div><span className="growth-tag">{reportPeriod}</span></div>{reportSalesSeries.length ? <div className="report-line-chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={reportSalesSeries} margin={{ top: 10, right: 15, left: -18, bottom: 0 }}><CartesianGrid vertical={false} stroke="#eeefeb" strokeDasharray="3 5" /><XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: "#999b95", fontSize: 11 }} dy={12} /><YAxis axisLine={false} tickLine={false} tick={{ fill: "#999b95", fontSize: 11 }} tickFormatter={(value: number) => money(value)} /><Tooltip formatter={(value) => [money(Number(value)), "Sales"]} contentStyle={{ border: "1px solid #eeefeb", borderRadius: 12, fontSize: 12 }} /><Line type="monotone" dataKey="sales" stroke="#D2FF4C" strokeWidth={3} dot={false} /></LineChart></ResponsiveContainer></div> : <div className="empty-state"><BarChart3 size={22} /><strong>No sales in this period</strong><span>Sales will appear here when recorded.</span></div>}</section>
               <section className="panel report-chart-panel"><div className="panel-heading"><div><p className="eyebrow">BEST PERFORMERS</p><h2>Products by revenue</h2></div><button className="icon-button tiny" aria-label="Product chart options"><Ellipsis size={18} /></button></div><div className="bar-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={reportProductRows.slice(0, 5).map((product) => ({ name: product.name.split(" ").slice(0, 2).join(" "), sales: product.revenue }))} layout="vertical" margin={{ top: 0, right: 12, left: 3, bottom: 0 }}><CartesianGrid horizontal={false} stroke="#eeefeb" /><XAxis type="number" hide /><YAxis type="category" dataKey="name" axisLine={false} tickLine={false} tick={{ fill: "#777970", fontSize: 11 }} width={74} /><Tooltip formatter={(value) => [money(Number(value)), "Revenue"]} contentStyle={{ border: "1px solid #eeefeb", borderRadius: 12, fontSize: 12 }} /><Bar dataKey="sales" fill="#D2FF4C" radius={[0, 5, 5, 0]} barSize={13} /></BarChart></ResponsiveContainer></div></section></div>
             <section className="panel product-report-panel"><div className="panel-heading"><div><p className="eyebrow">PERFORMANCE BREAKDOWN</p><h2>Product-wise report</h2></div><button className="text-link" onClick={exportReportCsv}>Download CSV <Download size={14} /></button></div><div className="table-scroll"><table className="data-table"><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>UNITS SOLD</th><th>REVENUE</th><th>EST. PROFIT</th></tr></thead><tbody>{reportProductRows.map((product, index) => { const catalogItem = products.find((item) => item.name === product.name); return <tr key={product.name}><td><span className="product-cell"><span className={`product-thumb thumb-${index % 4}`}>{catalogItem?.emoji ?? "📦"}</span><span><strong>{product.name}</strong><small>{catalogItem?.sku ?? "—"}</small></span></span></td><td>{product.category}</td><td>{product.unitsSold}</td><td className="amount-cell">{money(product.revenue)}</td><td>{money(product.estimatedProfit)}</td></tr>; })}</tbody></table>{reportProductRows.length === 0 && <div className="empty-state"><Package size={22} /><strong>No product sales</strong><span>No completed sales in this period.</span></div>}</div></section>
             <section className="panel category-report-panel"><div className="panel-heading"><div><p className="eyebrow">CATEGORY BREAKDOWN</p><h2>Category-wise report</h2></div></div><div className="table-scroll"><table className="data-table"><thead><tr><th>CATEGORY</th><th>UNITS SOLD</th><th>REVENUE</th></tr></thead><tbody>{reportCategoryRows.map((categoryRow) => <tr key={categoryRow.category}><td>{categoryRow.category}</td><td>{categoryRow.unitsSold}</td><td className="amount-cell">{money(categoryRow.revenue)}</td></tr>)}</tbody></table></div></section>
             </>}
             {reportKind === "Purchases" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">PROCUREMENT</p><h2>Purchase report</h2></div><strong>{money(reportData?.summary.purchases ?? 0)} total</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>INVOICE</th><th>DATE</th><th>SUPPLIER</th><th>STATUS</th><th>PAYMENT</th><th>TOTAL</th></tr></thead><tbody>{(reportData?.purchases ?? []).map((purchase) => <tr key={purchase.invoiceNumber}><td>{purchase.invoiceNumber}</td><td>{purchase.date}</td><td>{purchase.supplier}</td><td>{purchase.status}</td><td>{purchase.paymentStatus}</td><td className="amount-cell">{money(purchase.total)}</td></tr>)}</tbody></table>{!reportData?.purchases.length && <div className="empty-state"><ShoppingCart size={22} /><strong>No purchases in this period</strong></div>}</div></section>}
-            {reportKind === "Supplier balances" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">PAYABLES</p><h2>Supplier balances</h2></div><strong>{money((reportData?.supplierBalances ?? []).reduce((sum, supplier) => sum + supplier.balanceOwed, 0))} outstanding</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>SUPPLIER</th><th>OPEN BALANCE</th></tr></thead><tbody>{(reportData?.supplierBalances ?? []).map((supplier) => <tr key={supplier.id}><td>{supplier.name}</td><td className="amount-cell">{money(supplier.balanceOwed)}</td></tr>)}</tbody></table></div></section>}
+            {reportKind === "Supplier balances" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">PAYABLES</p><h2>Supplier balances</h2></div><strong>{money((reportData?.supplierBalances ?? []).reduce((sum, supplier) => sum.plus(supplier.balanceOwed), decimal(0)))} outstanding</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>SUPPLIER</th><th>OPEN BALANCE</th></tr></thead><tbody>{(reportData?.supplierBalances ?? []).map((supplier) => <tr key={supplier.id}><td>{supplier.name}</td><td className="amount-cell">{money(supplier.balanceOwed)}</td></tr>)}</tbody></table></div></section>}
             {reportKind === "Receivables" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">CUSTOMER ACCOUNTS</p><h2>Receivables report</h2></div><strong>{money(Number(receivablesData?.totalReceivable ?? 0))} due</strong></div><div className="order-summary-cards receivables-summary"><div className="order-summary-card"><span><small>Total due</small><strong>{money(Number(receivablesData?.totalReceivable ?? 0))}</strong></span></div><div className="order-summary-card"><span><small>Customer advances</small><strong>{money(Number(receivablesData?.totalAdvance ?? 0))}</strong></span></div></div><div className="table-scroll"><table className="data-table"><thead><tr><th>CUSTOMER</th><th>PHONE</th><th>ACCOUNT</th><th>BALANCE</th></tr></thead><tbody>{(receivablesData?.customers ?? []).map((customer) => <tr key={customer.id}><td>{customer.name}</td><td>{customer.phone || "—"}</td><td>{Number(customer.balance) > 0 ? "Due" : "Advance"}</td><td className="amount-cell">{money(Math.abs(Number(customer.balance)))}</td></tr>)}</tbody></table>{!receivablesData?.customers.length && !reportLoading && <div className="empty-state"><Users size={22} /><strong>No outstanding customer balances</strong><span>Credit balances and advances will appear here.</span></div>}</div></section>}
             {reportKind === "Expenses" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">OPERATING COSTS</p><h2>Expense report</h2></div><strong>{money(reportData?.summary.expenseTotal ?? 0)} total</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>DATE</th><th>CATEGORY</th><th>DESCRIPTION</th><th>AMOUNT</th></tr></thead><tbody>{(reportData?.expenses ?? []).map((expense) => <tr key={expense.id}><td>{expense.date}</td><td>{expense.category}</td><td>{expense.description}</td><td className="amount-cell">{money(expense.amount)}</td></tr>)}</tbody></table></div></section>}
             {reportKind === "Stock valuation" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">CURRENT INVENTORY</p><h2>Stock valuation</h2></div><strong>{money(reportData?.summary.stockValue ?? 0)} total value</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>PRODUCT</th><th>SKU</th><th>CATEGORY</th><th>QUANTITY</th><th>UNIT COST</th><th>VALUE</th></tr></thead><tbody>{(reportData?.stockValuation ?? []).map((product) => <tr key={product.id}><td>{product.name}</td><td>{product.sku}</td><td>{product.category}</td><td>{product.quantity}</td><td>{money(product.unitCost)}</td><td className="amount-cell">{money(product.value)}</td></tr>)}</tbody></table></div></section>}
@@ -1972,12 +2017,18 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
               {connectionError && <p className="form-error" role="alert">{connectionError}</p>}
               <div className="settings-form-actions"><button className="button button-accent" type="submit">Save business settings</button></div>
             </form>
-          </section></div></div>}
+          </section></div><VoiceAliasSettings /></div>}
 
         </div>
         <footer className="app-footer"><span>© {new Date().getFullYear()} {storeSettings.businessName}</span><span>Store operations workspace</span></footer>
       </div>
       <nav className="mobile-nav">{renderNavigation(true)}</nav>
+      <VoiceAssistant
+        language={voiceLanguage}
+        onLanguageChange={setVoiceLanguage}
+        speakReplies={speakVoiceReplies}
+        onSpeakRepliesChange={setSpeakVoiceReplies}
+      />
       {notice && <div className="toast"><span className="toast-check"><Check size={14} /></span>{notice}<button onClick={() => setNotice("")} aria-label="Dismiss"><X size={15} /></button></div>}
 
       {dialog === "product" && <Modal title={editingProduct ? "Edit product" : "Add a product"} onClose={() => setDialog(null)}>

@@ -55,18 +55,18 @@ export async function GET(request: Request) {
     await createDueRecurringExpenses();
 
     const [todayOrders, todayRefunds, todayExpenses, products, rangeOrders, rangeRefunds, rangeExpenses, totalOrders, allTimeGross] = await Promise.all([
-      prisma.order.findMany({ where: { createdAt: { gte: todayFrom, lte: todayTo } }, include: { items: { include: { product: { include: { category: true } } } } } }),
+      prisma.order.findMany({ where: { status: { not: "VOIDED" }, createdAt: { gte: todayFrom, lte: todayTo } }, include: { items: { include: { product: { include: { category: true } } } } } }),
       prisma.order.findMany({ where: { refundedAt: { gte: todayFrom, lte: todayTo } }, include: { items: { include: { product: { include: { category: true } } } } } }),
-      prisma.expense.findMany({ where: { date: { gte: todayFrom, lte: todayTo } }, select: { amount: true } }),
+      prisma.expense.findMany({ where: { voidedAt: null, date: { gte: todayFrom, lte: todayTo } }, select: { amount: true } }),
       prisma.product.findMany({
-        where: { isActive: true },
+        where: { isActive: true, isSystem: false },
         select: { id: true, name: true, stock: true, reorderLevel: true, costPrice: true, category: { select: { name: true } } },
       }),
-      prisma.order.findMany({ where: { createdAt: { gte: from, lte: to } }, include: { items: { include: { product: { include: { category: true } } } } } }),
+      prisma.order.findMany({ where: { status: { not: "VOIDED" }, createdAt: { gte: from, lte: to } }, include: { items: { include: { product: { include: { category: true } } } } } }),
       prisma.order.findMany({ where: { refundedAt: { gte: from, lte: to } }, include: { items: { include: { product: { include: { category: true } } } } } }),
-      prisma.expense.findMany({ where: { date: { gte: from, lte: to } }, select: { date: true, amount: true } }),
-      prisma.order.count(),
-      prisma.order.aggregate({ _sum: { total: true } }),
+      prisma.expense.findMany({ where: { voidedAt: null, date: { gte: from, lte: to } }, select: { date: true, amount: true } }),
+      prisma.order.count({ where: { status: { not: "VOIDED" } } }),
+      prisma.order.aggregate({ where: { status: { not: "VOIDED" } }, _sum: { total: true } }),
     ]);
 
     const sumTotal = (orders: OrderWithItems[]) => sumDecimals(orders.map((order) => order.total));
@@ -89,6 +89,7 @@ export async function GET(request: Request) {
       order.items.forEach((item, index) => {
         const cost = money(decimal(item.costPrice ?? 0).mul(item.quantity));
         cogs = cogs.plus(cost.mul(direction));
+        if (item.product.isSystem) return;
         const row = productTotals.get(item.productId) ?? { name: item.productName, units: new Prisma.Decimal(0), sales: new Prisma.Decimal(0) };
         row.units = row.units.plus(decimal(item.quantity).mul(direction));
         row.sales = row.sales.plus(revenues[index].mul(direction));
@@ -127,31 +128,33 @@ export async function GET(request: Request) {
     const endDay = dateKey(to, timeZone);
     const days = dateKeysBetween(startDay, endDay);
     const completedTotal = decimal(allTimeGross._sum.total ?? 0);
-    const refundedTotal = await prisma.order.aggregate({ where: { status: "REFUNDED" }, _sum: { total: true } });
+    const refundedTotal = await prisma.order.aggregate({ where: { status: "REFUNDED", refundedAt: { not: null } }, _sum: { total: true } });
     const todayExpenseTotal = sumDecimals(todayExpenses.map((expense) => expense.amount));
 
     return Response.json({
       today: {
-        sales: todaySales.toNumber(),
-        expenses: todayExpenseTotal.toNumber(),
-        costOfGoods: todayCost.toNumber(),
+        sales: todaySales.toFixed(2),
+        expenses: todayExpenseTotal.toFixed(2),
+        costOfGoods: todayCost.toFixed(2),
         totalOrders,
         products: products.length,
         lowStock: products.filter((product) => product.stock.lte(product.reorderLevel)).length,
       },
-      series: days.map((date) => ({ date, sales: (dailySales.get(date) ?? new Prisma.Decimal(0)).toNumber(), expenses: (dailyExpenses.get(date) ?? new Prisma.Decimal(0)).toNumber() })),
+      series: days.map((date) => ({ date, sales: (dailySales.get(date) ?? new Prisma.Decimal(0)).toFixed(2), expenses: (dailyExpenses.get(date) ?? new Prisma.Decimal(0)).toFixed(2) })),
       topProducts: Array.from(productTotals.values())
         .filter((row) => row.units.isPositive())
         .sort((a, b) => b.units.comparedTo(a.units))
         .slice(0, 5)
-        .map((row) => ({ name: row.name, units: row.units.toNumber(), sales: row.sales.toNumber() })),
-      categories: Array.from(categoryTotals, ([name, sales]) => ({ name, sales: sales.toNumber() })).filter((row) => row.sales > 0).sort((a, b) => b.sales - a.sales),
+        .map((row) => ({ name: row.name, units: row.units.toFixed(3), sales: row.sales.toFixed(2) })),
+      categories: Array.from(categoryTotals, ([name, sales]) => ({ name, sales: sales.toFixed(2) }))
+        .filter((row) => decimal(row.sales).isPositive())
+        .sort((a, b) => decimal(b.sales).comparedTo(a.sales)),
       period: {
-        sales: sumDecimals(Array.from(dailySales.values())).toNumber(),
-        expenses: expenseTotal.toNumber(),
-        costOfGoods: cogs.toNumber(),
+        sales: sumDecimals(Array.from(dailySales.values())).toFixed(2),
+        expenses: expenseTotal.toFixed(2),
+        costOfGoods: cogs.toFixed(2),
         orderCount: rangeOrders.filter((order) => order.status === "COMPLETED").length,
-        allTimeSales: completedTotal.minus(refundedTotal._sum.total ?? 0).toNumber(),
+        allTimeSales: completedTotal.minus(refundedTotal._sum.total ?? 0).toFixed(2),
       },
     });
   } catch (error) {

@@ -1,6 +1,7 @@
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, productInput } from "@/lib/validation";
+import { aliasRows } from "@/server/services/aliases";
 
 export async function GET(request: Request) {
   const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
@@ -11,10 +12,11 @@ export async function GET(request: Request) {
   const products = await prisma.product.findMany({
     where: {
       isActive: true,
+      isSystem: false,
       ...(search ? { name: { contains: search } } : {}),
       ...(category ? { category: { name: category } } : {}),
     },
-    include: { category: true },
+    include: { category: true, aliases: true },
     orderBy: { name: "asc" },
   });
   return Response.json({ products });
@@ -39,8 +41,9 @@ export async function POST(request: Request) {
           reorderLevel: input.reorderLevel,
           unit: input.unit,
           categoryId: category.id,
+          aliases: { create: aliasRows(input.aliases) },
         },
-        include: { category: true },
+        include: { category: true, aliases: true },
       });
     });
     return Response.json({ product }, { status: 201 });

@@ -9,8 +9,9 @@ export async function createExpense(
   transaction: Prisma.TransactionClient,
   input: ExpenseInput,
   createdById: string,
-  source: RecordSource = "pos",
+  options: { source?: RecordSource; voiceDraftId?: string } = {},
 ) {
+  const source = options.source ?? "pos";
   const category = await transaction.expenseCategory.findUnique({ where: { id: input.categoryId } });
   if (!category) throw new Error("Expense category not found.");
 
@@ -25,6 +26,7 @@ export async function createExpense(
         receiptUrl: input.receiptUrl,
         createdById,
         source,
+        voiceDraftId: options.voiceDraftId,
       },
       include: { category: true },
     });
@@ -51,6 +53,7 @@ export async function createExpense(
       recurringExpenseId: rule.id,
       createdById,
       source,
+      voiceDraftId: options.voiceDraftId,
     },
     include: { category: true },
   });
