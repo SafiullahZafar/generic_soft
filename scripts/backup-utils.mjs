@@ -53,6 +53,15 @@ export const databaseTableNames = {
   settings: "settings",
 };
 
+const optionalPhase1Tables = new Set([
+  "customers",
+  "customerAliases",
+  "customerPayments",
+  "ledgerEntries",
+  "productAliases",
+  "expenseCategoryAliases",
+]);
+
 const decimalFields = {
   products: ["price", "costPrice", "stock", "reorderLevel"],
   orders: ["subtotal", "discount", "tax", "total", "paidAmount"],
@@ -123,6 +132,30 @@ export function normalizeDatabaseRows(tableName, rows, databaseColumns) {
     columns.add("unit");
     rows = rows.map((row) => ({ ...row, unit: "PIECE" }));
   }
+  if (tableName === "products" && !columns.has("trackStock")) {
+    columns.add("trackStock");
+    rows = rows.map((row) => ({ ...row, trackStock: true }));
+  }
+  if (tableName === "orders") {
+    for (const [column, value] of [
+      ["customerId", null],
+      ["paidAmount", undefined],
+      ["source", "pos"],
+    ]) {
+      if (columns.has(column)) continue;
+      columns.add(column);
+      rows = rows.map((row) => ({
+        ...row,
+        [column]: column === "paidAmount"
+          ? ["CASH", "CARD"].includes(String(row.paymentMethod)) ? String(row.total) : "0.00"
+          : value,
+      }));
+    }
+  }
+  if (tableName === "expenses" && !columns.has("source")) {
+    columns.add("source");
+    rows = rows.map((row) => ({ ...row, source: "pos" }));
+  }
   const decimalColumnNames = decimalFields[tableName] ?? [];
   return rows.map((row) => {
     const normalized = { ...row };
@@ -162,6 +195,10 @@ export async function readDatabaseSnapshotTables(prisma) {
       const sqlTable = databaseTableNames[tableName];
       if (!sqlTable || !/^[a-z_]+$/.test(sqlTable)) throw new Error("Unknown Prisma table in backup configuration.");
       const columns = columnsByTable.get(sqlTable);
+      if (!columns && optionalPhase1Tables.has(tableName)) {
+        tables[tableName] = [];
+        continue;
+      }
       if (!columns) throw new Error("Database is missing a required Prisma table.");
       const rows = await transaction.$queryRawUnsafe(`SELECT * FROM \`${sqlTable}\``);
       tables[tableName] = normalizeDatabaseRows(tableName, rows, columns);

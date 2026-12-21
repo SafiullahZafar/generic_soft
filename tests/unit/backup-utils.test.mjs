@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { Prisma } from "@prisma/client";
-import { decodeSnapshotValue, encodeSnapshotValue } from "../../scripts/backup-utils.mjs";
+import {
+  decodeSnapshotValue,
+  encodeSnapshotValue,
+  normalizeDatabaseRows,
+} from "../../scripts/backup-utils.mjs";
 
 describe("database backup value encoding", () => {
   it("round-trips exact Decimal, millisecond DateTime, null, long text, bytes, and Urdu", () => {
@@ -20,5 +24,35 @@ describe("database backup value encoding", () => {
     expect(encoded.occurredAt.value).toBe("2024-02-03T04:05:06.789Z");
     expect(decoded).toEqual({ ...original, amount: "123456789.12" });
     expect(Buffer.isBuffer(decoded.logoBytes)).toBe(true);
+  });
+
+  it("normalizes the pre-Phase 1 schema with the same defaults as its migration", () => {
+    const orders = normalizeDatabaseRows("orders", [{
+      id: "cash-order",
+      paymentMethod: "CASH",
+      total: new Prisma.Decimal("12.34"),
+    }], ["id", "paymentMethod", "total"]);
+    const otherLegacyOrder = normalizeDatabaseRows("orders", [{
+      id: "other-order",
+      paymentMethod: "OTHER",
+      total: new Prisma.Decimal("3.45"),
+    }], ["id", "paymentMethod", "total"]);
+    const products = normalizeDatabaseRows("products", [{
+      id: 1,
+      stock: new Prisma.Decimal("2.500"),
+    }], ["id", "stock"]);
+    const expenses = normalizeDatabaseRows("expenses", [{
+      id: "expense",
+      amount: new Prisma.Decimal("1.00"),
+    }], ["id", "amount"]);
+
+    expect(orders[0]).toMatchObject({
+      customerId: null,
+      paidAmount: "12.34",
+      source: "pos",
+    });
+    expect(otherLegacyOrder[0].paidAmount).toBe("0");
+    expect(products[0]).toMatchObject({ unit: "PIECE", trackStock: true });
+    expect(expenses[0].source).toBe("pos");
   });
 });
