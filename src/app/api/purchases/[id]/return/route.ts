@@ -2,7 +2,7 @@ import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse } from "@/lib/validation";
 import { z } from "zod";
-import { decimal, money, sumDecimals } from "@/server/services/decimal-math";
+import { decimal, money, sumDecimals } from "@/lib/decimal-math";
 import { Prisma } from "@prisma/client";
 import { quantityInput } from "@/lib/validation";
 

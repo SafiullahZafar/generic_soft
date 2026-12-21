@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
-import { calculateOrderTotals, quantity } from "@/server/services/decimal-math";
+import { calculateOrderTotals, quantity } from "@/lib/decimal-math";
 import type { saleInput } from "@/lib/validation";
 import type { z } from "zod";
 

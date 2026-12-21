@@ -1,6 +1,6 @@
 import { ExpensePaymentMethod, OrderPaymentMethod, PaymentMethod, PrismaClient, PurchaseStatus } from "@prisma/client";
 import { hash } from "bcryptjs";
-import { calculateLineTotals, calculateOrderTotals, decimal } from "../src/server/services/decimal-math";
+import { calculateLineTotals, calculateOrderTotals, decimal } from "../src/lib/decimal-math";
 
 const prisma = new PrismaClient();
 

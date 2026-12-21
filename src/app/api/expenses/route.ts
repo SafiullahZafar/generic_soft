@@ -2,7 +2,7 @@ import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, expenseInput } from "@/lib/validation";
 import { createDueRecurringExpenses } from "@/lib/recurring-expenses";
-import { sumDecimals } from "@/server/services/decimal-math";
+import { sumDecimals } from "@/lib/decimal-math";
 import { createExpense } from "@/server/services/expense-service";
 
 export async function GET(request: Request) {

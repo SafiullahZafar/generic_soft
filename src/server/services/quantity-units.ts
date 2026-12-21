@@ -1,4 +1,4 @@
-import { decimal, quantity, type DecimalValue } from "./decimal-math";
+import { decimal, quantity, type DecimalValue } from "../../lib/decimal-math";
 
 export type ProductUnit = "KG" | "PIECE" | "LITER";
 export type InputUnit = "KG" | "GRAM" | "PIECE" | "DOZEN" | "LITER";

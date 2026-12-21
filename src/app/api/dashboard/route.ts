@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { errorResponse } from "@/lib/validation";
 import { Prisma } from "@prisma/client";
 import { createDueRecurringExpenses } from "@/lib/recurring-expenses";
-import { allocateMoney, decimal, money, sumDecimals } from "@/server/services/decimal-math";
+import { allocateMoney, decimal, money, sumDecimals } from "@/lib/decimal-math";
 
 function parseDate(value: string | null) {
   if (!value) return null;

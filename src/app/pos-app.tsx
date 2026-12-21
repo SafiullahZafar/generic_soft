@@ -49,6 +49,8 @@ import {
 } from "recharts";
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import type { Prisma } from "@prisma/client";
+import { calculateOrderTotals, decimal, money as roundMoney } from "@/lib/decimal-math";
 import CustomerWorkspace from "./customers/customer-workspace";
 
 type Product = {
@@ -57,6 +59,7 @@ type Product = {
   name: string;
   category: string;
   price: number;
+  priceDecimal: string;
   costPrice: number;
   stock: number;
   reorderLevel: number;
@@ -70,7 +73,7 @@ type Order = {
   timestamp: string;
   date: string;
   cashierName: string;
-  items: { name: string; quantity: number; price: number }[];
+  items: { name: string; quantity: number; price: string }[];
   subtotal: number;
   discount: number;
   tax: number;
@@ -246,6 +249,7 @@ const fromApiProduct = (product: ApiProduct): Product => ({
   name: product.name,
   category: product.category.name,
   price: Number(product.price),
+  priceDecimal: String(product.price),
   costPrice: Number(product.costPrice ?? 0),
   reorderLevel: Number(product.reorderLevel),
   stock: Number(product.stock),
@@ -307,7 +311,11 @@ const fromApiOrder = (order: ApiOrder): Order => ({
   timestamp: order.createdAt,
   date: new Date(order.createdAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }),
   cashierName: order.user?.name ?? "Staff",
-  items: order.items.map((item) => ({ name: item.productName, quantity: Number(item.quantity), price: Number(item.unitPrice) })),
+  items: order.items.map((item) => ({
+    name: item.productName,
+    quantity: Number(item.quantity),
+    price: String(item.unitPrice),
+  })),
   subtotal: Number(order.subtotal),
   discount: Number(order.discount),
   tax: Number(order.tax),
@@ -370,7 +378,7 @@ function ReceiptDocument({
 }: {
   order: Order;
   settings: StoreSettings;
-  money: (amount: number) => string;
+  money: (amount: number | string | Prisma.Decimal) => string;
 }) {
   return (
     <div className="receipt-print-area">
@@ -399,7 +407,7 @@ function ReceiptDocument({
                 <td>{item.name}</td>
                 <td>{item.quantity}</td>
                 <td>{money(item.price)}</td>
-                <td>{money(item.quantity * item.price)}</td>
+                <td>{money(roundMoney(decimal(item.price).mul(String(item.quantity))))}</td>
               </tr>
             ))}
           </tbody>
@@ -420,7 +428,7 @@ function ReceiptDocument({
           <div className="receipt-payment"><span>Paid now</span><strong>{money(order.paidAmount)}</strong></div>
           <div className="receipt-payment">
             <span>{order.total > order.paidAmount ? "Balance due" : "Advance"}</span>
-            <strong>{money(Math.abs(order.total - order.paidAmount))}</strong>
+            <strong>{money(decimal(order.total).minus(order.paidAmount).abs())}</strong>
           </div>
         </>}
         <footer className="receipt-thanks">
@@ -496,7 +504,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [receivablesData, setReceivablesData] = useState<ApiReceivables | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportError, setReportError] = useState("");
-  const [discount, setDiscount] = useState(0);
+  const [discount, setDiscount] = useState(() => roundMoney(0));
   const [payment, setPayment] = useState<"Card" | "Cash" | "Credit">("Card");
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [creditPaidAmount, setCreditPaidAmount] = useState("0.00");
@@ -569,11 +577,17 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [ordersPage, setOrdersPage] = useState(1);
   const [productsPage, setProductsPage] = useState(1);
 
-  const money = (amount: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: storeSettings.currency }).format(amount);
+  const money = (amount: number | string | Prisma.Decimal) => new Intl.NumberFormat("en-US", { style: "currency", currency: storeSettings.currency })
+    .format(typeof amount === "number" ? amount : decimal(amount).toNumber());
   const categories = useMemo(() => ["All items", ...productCategories.map((item) => item.name)], [productCategories]);
-  const cartSubtotal = cart.reduce((sum, line) => sum + line.product.price * line.quantity, 0);
-  const tax = Math.round(Math.max(0, cartSubtotal - discount) * (storeSettings.taxRate / 100) * 100) / 100;
-  const cartTotal = Math.max(0, cartSubtotal - discount) + tax;
+  const cartTotals = calculateOrderTotals(
+    cart.map(({ product, quantity }) => ({ unitPrice: product.priceDecimal, quantity: String(quantity) })),
+    discount,
+    String(storeSettings.taxRate),
+  );
+  const cartSubtotal = cartTotals.subtotal;
+  const tax = cartTotals.tax;
+  const cartTotal = cartTotals.total;
   const lowStock = products.filter((product) => product.stock <= product.reorderLevel).length;
   const totalExpenses = dashboardData?.today.expenses ?? 0;
   const totalPurchases = purchases.filter((purchase) => purchase.status !== "CANCELLED").reduce((sum, purchase) => sum + purchase.total, 0);
@@ -1623,7 +1637,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           paymentMethod: payment === "Credit" ? "CREDIT" : payment.toUpperCase(),
-          discount,
+          discount: discount.toFixed(2),
           ...(payment === "Credit" ? {
             customerId: selectedCustomerId,
             paidAmount: creditPaidAmount,
@@ -1634,7 +1648,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       const order = fromApiOrder(savedOrder);
       setSelectedOrder(order);
       setCart([]);
-      setDiscount(0);
+      setDiscount(roundMoney(0));
       setSelectedCustomerId("");
       setCreditPaidAmount("0.00");
       setDialog("receipt");
@@ -1844,11 +1858,11 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
               {visibleProducts.length === 0 && <div className="empty-state"><Search size={24} /><strong>No products match</strong><span>Try a different name or category.</span></div>}
             </section>
             <aside className="cart-panel"><div className="cart-heading"><div><p className="eyebrow">CURRENT SALE</p><h2>Order details</h2></div><span className="cart-count">{cart.reduce((sum, item) => sum + item.quantity, 0)} items</span></div><label className="customer-select"><span className="customer-avatar"><Users size={15} /></span><span><strong>Customer</strong><small>Required for credit sales</small></span><select aria-label="Select customer for sale" value={selectedCustomerId} onChange={(event) => setSelectedCustomerId(event.target.value)}><option value="">Walk-in</option>{customers.filter((customer) => !customer.archived).map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}</select></label>
-              <div className="cart-items">{cart.map(({ product, quantity }) => <div className="cart-item" key={product.id}><span className="cart-item-image">{product.emoji}</span><div className="cart-item-copy"><strong>{product.name}</strong><small>{money(product.price)} / {product.unit.toLowerCase()}</small><div className="quantity-control"><button aria-label={`Decrease ${product.name}`} onClick={() => updateQuantity(product.id, product.unit === "PIECE" ? -1 : -0.1)}><Minus size={12} /></button><input aria-label={`${product.name} quantity`} type="number" min={product.unit === "PIECE" ? "1" : "0.001"} step={product.unit === "PIECE" ? "1" : "0.001"} max={product.stock} value={cartQuantityDraft[product.id] ?? quantity} onChange={(event) => updateCartQuantityDraft(product.id, event.target.value)} onBlur={(event) => setCartQuantity(product.id, event.target.value)} /><button aria-label={`Increase ${product.name}`} onClick={() => updateQuantity(product.id, product.unit === "PIECE" ? 1 : 0.1)}><Plus size={12} /></button></div></div><div className="cart-item-total"><strong>{money(product.price * quantity)}</strong><button className="remove-item" onClick={() => setCart((current) => current.filter((line) => line.product.id !== product.id))}>Remove</button></div></div>)}
+              <div className="cart-items">{cart.map(({ product, quantity }) => <div className="cart-item" key={product.id}><span className="cart-item-image">{product.emoji}</span><div className="cart-item-copy"><strong>{product.name}</strong><small>{money(product.price)} / {product.unit.toLowerCase()}</small><div className="quantity-control"><button aria-label={`Decrease ${product.name}`} onClick={() => updateQuantity(product.id, product.unit === "PIECE" ? -1 : -0.1)}><Minus size={12} /></button><input aria-label={`${product.name} quantity`} type="number" min={product.unit === "PIECE" ? "1" : "0.001"} step={product.unit === "PIECE" ? "1" : "0.001"} max={product.stock} value={cartQuantityDraft[product.id] ?? quantity} onChange={(event) => updateCartQuantityDraft(product.id, event.target.value)} onBlur={(event) => setCartQuantity(product.id, event.target.value)} /><button aria-label={`Increase ${product.name}`} onClick={() => updateQuantity(product.id, product.unit === "PIECE" ? 1 : 0.1)}><Plus size={12} /></button></div></div><div className="cart-item-total"><strong>{money(roundMoney(decimal(product.priceDecimal).mul(String(quantity))))}</strong><button className="remove-item" onClick={() => setCart((current) => current.filter((line) => line.product.id !== product.id))}>Remove</button></div></div>)}
                 {cart.length === 0 && <div className="cart-empty"><span><ShoppingCart size={21} /></span><strong>Your cart is waiting</strong><p>Add a product to get started with this sale.</p></div>}
               </div>
-              <button className="discount-button" onClick={() => setDiscount(discount > 0 ? 0 : Number((cartSubtotal * 0.1).toFixed(2)))}><Tag size={15} />{discount > 0 ? "Remove 10% discount" : "Add a 10% discount"}<Plus size={14} /></button>
-              <div className="cart-summary"><div><span>Subtotal</span><strong>{money(cartSubtotal)}</strong></div><div><span>Discount</span><strong>{discount ? `−${money(discount)}` : "—"}</strong></div><div><span>Tax <small>({storeSettings.taxRate}%)</small></span><strong>{money(tax)}</strong></div><div className="cart-grand-total"><span>Total due</span><strong>{money(cartTotal)}</strong></div></div>
+              <button className="discount-button" onClick={() => setDiscount(discount.isPositive() ? roundMoney(0) : roundMoney(cartSubtotal.times("0.1")))}><Tag size={15} />{discount.isPositive() ? "Remove 10% discount" : "Add a 10% discount"}<Plus size={14} /></button>
+              <div className="cart-summary"><div><span>Subtotal</span><strong>{money(cartSubtotal)}</strong></div><div><span>Discount</span><strong>{discount.isPositive() ? `−${money(discount)}` : "—"}</strong></div><div><span>Tax <small>({storeSettings.taxRate}%)</small></span><strong>{money(tax)}</strong></div><div className="cart-grand-total"><span>Total due</span><strong>{money(cartTotal)}</strong></div></div>
               <button className="button button-accent checkout-button" disabled={cart.length === 0 || processingSale} onClick={() => setDialog("checkout")}>Continue to payment <ChevronRight size={17} /></button><p className="secure-note"><Check size={13} /> Secure checkout · Inventory updates automatically</p>
             </aside></div>
           </div>}

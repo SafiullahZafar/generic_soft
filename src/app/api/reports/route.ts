@@ -3,7 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { errorResponse } from "@/lib/validation";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
-import { allocateMoney, decimal, money, sumDecimals } from "@/server/services/decimal-math";
+import { allocateMoney, decimal, money, sumDecimals } from "@/lib/decimal-math";
 
 const dateRangeInput = z.object({
   from: z.string().datetime({ offset: true }),

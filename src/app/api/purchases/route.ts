@@ -1,7 +1,7 @@
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, purchaseInput } from "@/lib/validation";
-import { calculateLineTotals } from "@/server/services/decimal-math";
+import { calculateLineTotals } from "@/lib/decimal-math";
 
 export async function GET(request: Request) {
   const authorization = await requireRole(["ADMIN", "MANAGER"]);

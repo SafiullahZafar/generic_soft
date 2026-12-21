@@ -87,7 +87,7 @@ For a confirmed development migration, use `npm run db:migrate:deploy`. It displ
 
 To compare the real backup against the old and Phase 0 schemas using only the guarded test database, run `npm run db:rehearse -- "backups\\<backup-file>.json"`. The rehearsal resets only `DATABASE_URL_TEST`, applies the pre-Phase 0 migrations, restores the backup there, runs Phase 0 migrations, and compares totals and report queries. It never uses `DATABASE_URL` for connections.
 
-**The Phase 1 customer-credit migration has not been applied to the development database. Do not start the dev server until that migration is explicitly approved, applied, and `npm run db:generate` completes successfully.** The generated client may still reflect Phase 0.
+**The Phase 1 customer-credit migration is applied to the current development database, and the Prisma client was generated successfully.** Do not start the dev server if the database schema and generated client are out of sync; use the guarded backup-and-migration procedure above before applying any future migration.
 
 ### Release checklist
 

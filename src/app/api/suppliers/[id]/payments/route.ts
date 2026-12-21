@@ -1,7 +1,7 @@
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, supplierPaymentInput } from "@/lib/validation";
-import { decimal } from "@/server/services/decimal-math";
+import { decimal } from "@/lib/decimal-math";
 import type { Prisma } from "@prisma/client";
 
 type RouteContext = { params: Promise<{ id: string }> };
