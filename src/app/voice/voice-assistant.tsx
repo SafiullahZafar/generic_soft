@@ -92,7 +92,6 @@ const translations = {
     permission: "Microphone permission denied. You can type instead.",
     unsupported: "Microphone recording is not supported in this browser. You can type instead.",
     noSpeech: "No clear speech was heard. Please try again or type instead.",
-    busy: "Voice service is busy. Please try again in a moment.",
     disabled: "Voice is not enabled on this server yet.",
     tryAgain: "Please try again.",
     speechFallback: "Your browser has no matching language voice; using its default voice.",
@@ -143,7 +142,6 @@ const translations = {
     permission: "مائیکروفون کی اجازت نہیں ملی۔ آپ متن لکھ سکتے ہیں۔",
     unsupported: "اس براؤزر میں ریکارڈنگ دستیاب نہیں۔ آپ متن لکھ سکتے ہیں۔",
     noSpeech: "واضح آواز نہیں ملی۔ دوبارہ کوشش کریں یا متن لکھیں۔",
-    busy: "آواز کی سروس مصروف ہے۔ تھوڑی دیر بعد کوشش کریں۔",
     disabled: "اس سرور پر آواز کی سہولت فعال نہیں ہے۔",
     tryAgain: "دوبارہ کوشش کریں۔",
     speechFallback: "اس زبان کی آواز دستیاب نہیں، براؤزر کی ڈیفالٹ آواز استعمال ہو رہی ہے۔",
@@ -155,6 +153,21 @@ const translations = {
     confirmLabel: "آواز کے ریکارڈ کی تصدیق",
   },
 } as const;
+
+/** Urdu wording for the server problems a shopkeeper meets most. */
+const urduErrors: [RegExp, string][] = [
+  [/product with that name/i, "اس نام کی پروڈکٹ پہلے سے موجود ہے۔"],
+  [/customer with that name/i, "اس نام کا گاہک پہلے سے موجود ہے۔"],
+  [/not enough stock/i, "اتنا اسٹاک موجود نہیں ہے۔"],
+  [/your role/i, "آپ کو اس کام کی اجازت نہیں ہے۔"],
+  [/too many|busy|took too long/i, "آواز کی سروس مصروف ہے۔ تھوڑی دیر بعد کوشش کریں۔"],
+  [/out of date/i, "آواز کی سروس پرانی ہے۔ اسے دوبارہ چلائیں۔"],
+  [/unavailable/i, "آواز کی سروس بند ہے یا جواب نہیں دے رہی۔"],
+  [/no clear speech/i, "واضح آواز نہیں ملی۔ دوبارہ کوشش کریں یا متن لکھیں۔"],
+  [/quantity/i, "مقدار درست نہیں ہے۔"],
+  [/price|amount|total/i, "رقم درست نہیں ہے یا حد سے زیادہ ہے۔"],
+  [/expired|no longer/i, "اس درخواست کا وقت ختم ہو گیا۔ دوبارہ بولیں۔"],
+];
 
 class RequestError extends Error {
   constructor(message: string, readonly status: number, readonly spoken: string | null) {
@@ -303,8 +316,9 @@ export default function VoiceAssistant({
     if (!speakReplies || !textToSpeak.trim()) return;
     stopSpeaking();
     const speechId = speechIdRef.current;
-    // Confirmation text is always Urdu, whatever the interface language is.
-    const speechLanguage = /[\u0600-\u06FF]/.test(textToSpeak) ? "ur" : "en";
+    // Names can be in the other script, so choose the voice from the words themselves.
+    const speechLanguage = (textToSpeak.match(/[\u0600-\u06FF]/g)?.length ?? 0) >
+      (textToSpeak.match(/[a-z]/gi)?.length ?? 0) / 2 ? "ur" : "en";
     if (speechLanguage === "ur") {
       try {
         await playServerSpeech(textToSpeak, speechId);
@@ -385,6 +399,7 @@ export default function VoiceAssistant({
         ? `${entry.name} کا اسٹاک ${entry.stock} ہے۔`
         : `${entry.name}: ${entry.stock} in stock.`).join(" ");
     }
+    if (result.readOnly && result.ambiguities.customer?.length) return strings.candidates;
     return result.confirm_text || strings.summary;
   }
 
@@ -423,13 +438,13 @@ export default function VoiceAssistant({
     } catch (failure) {
       applyReply(result, false);
       setError(friendlyError(failure));
-      void speak(failure instanceof RequestError && failure.status < 500 ? failure.message : strings.tryAgain);
+      void speak(friendlyError(failure));
     }
   }
 
   function showFailure(failure: unknown) {
     setError(friendlyError(failure));
-    void speak(failure instanceof RequestError && failure.spoken ? failure.spoken : strings.tryAgain);
+    void speak(friendlyError(failure));
   }
 
   function applyReply(result: VoiceReply, announce = true) {
@@ -474,7 +489,7 @@ export default function VoiceAssistant({
       await handleReply(await requestJson<VoiceReply>("/api/voice/command", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: text.trim() }),
+        body: JSON.stringify({ text: text.trim(), replyLanguage: language }),
       }));
       setText("");
     } catch (failure) {
@@ -486,8 +501,9 @@ export default function VoiceAssistant({
 
   function friendlyError(failure: unknown) {
     if (failure instanceof DOMException && failure.name === "NotAllowedError") return strings.permission;
-    if (failure instanceof RequestError && failure.spoken && language === "ur") return failure.spoken;
-    if (failure instanceof Error && failure.name === "Http503") return `${strings.busy} ${failure.message}`;
+    if (language === "ur" && failure instanceof RequestError) {
+      return failure.spoken ?? urduErrors.find(([pattern]) => pattern.test(failure.message))?.[1] ?? strings.tryAgain;
+    }
     return failure instanceof Error ? failure.message : strings.tryAgain;
   }
 
@@ -504,7 +520,7 @@ export default function VoiceAssistant({
       const audio = new File([blob], `recording.${extension}`, { type: mimeType });
       const form = new FormData();
       form.append("audio", audio);
-      form.append("language", "auto");
+      form.append("replyLanguage", language);
       await handleReply(await requestJson<VoiceReply>("/api/voice/command", { method: "POST", body: form }));
     } catch (failure) {
       showFailure(failure);
@@ -748,7 +764,7 @@ export default function VoiceAssistant({
           <button className="button button-accent voice-submit" type="button" disabled={!enabled || !text.trim() || busy} onClick={() => void sendText()}><Send size={17} />{busy ? strings.working : strings.send}</button>
         </>}
         {reply && <>
-          <p className="voice-intro">{reply.confirm_text || strings.summary}</p>
+          <p className="voice-intro">{getSpokenReply(reply)}</p>
           {reply.transcript && <div className="voice-transcript"><small>{language === "ur" ? "سنی گئی بات" : "Transcript"}</small><p>{reply.transcript}</p></div>}
           {reply.readOnly && <div className="voice-read-result">
             {reply.action === "check_balance" && reply.fields.balance !== undefined

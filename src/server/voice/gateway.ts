@@ -97,11 +97,14 @@ export function voiceRateLimit(name: "VOICE_MAX_PER_MINUTE" | "VOICE_MAX_PER_HOU
   return limit;
 }
 
-async function postVoiceBrain(path: "understand" | "voice", body: BodyInit, contentType?: string) {
+type ReplyLanguage = "en" | "ur";
+
+async function postVoiceBrain(path: "understand" | "voice", body: BodyInit, replyLanguage: ReplyLanguage, contentType?: string) {
   const config = getVoiceConfig();
   const headers = new Headers({
     "X-Internal-Key": config.key,
     "X-Client-Id": config.clientId,
+    "X-Reply-Language": replyLanguage,
   });
   if (contentType) headers.set("Content-Type", contentType);
   try {
@@ -158,11 +161,11 @@ export async function synthesizeSpeech(text: string) {
   throw new VoiceGatewayError("Spoken replies are temporarily unavailable.", 503);
 }
 
-export function understandText(text: string, products: string[] = []) {
-  return postVoiceBrain("understand", JSON.stringify({ text, products }), "application/json");
+export function understandText(text: string, products: string[] = [], replyLanguage: ReplyLanguage = "en") {
+  return postVoiceBrain("understand", JSON.stringify({ text, products }), replyLanguage, "application/json");
 }
 
-export function understandAudio(audio: File, products: string[] = []) {
+export function understandAudio(audio: File, products: string[] = [], replyLanguage: ReplyLanguage = "en") {
   const form = new FormData();
   const extension = audio.type.toLowerCase().includes("webm") ? "webm"
     : audio.type.toLowerCase().includes("ogg") ? "ogg"
@@ -173,5 +176,5 @@ export function understandAudio(audio: File, products: string[] = []) {
   form.append("audio", audio, `recording.${extension}`);
   form.append("language", "auto");
   form.append("products", JSON.stringify(products));
-  return postVoiceBrain("voice", form);
+  return postVoiceBrain("voice", form, replyLanguage);
 }

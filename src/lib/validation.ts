@@ -136,8 +136,11 @@ export const voiceBrainResponseSchema = z.object({
   llm_provider: z.string().max(120).nullable().optional(),
 });
 
+export const voiceLanguageSchema = z.enum(["en", "ur"]).catch("en");
+
 export const voiceCommandTextSchema = z.object({
   text: z.string().trim().min(1).max(500),
+  replyLanguage: voiceLanguageSchema,
 });
 
 export const voiceSpeakInputSchema = z.object({
