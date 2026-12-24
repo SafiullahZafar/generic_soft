@@ -82,6 +82,8 @@ const translations = {
     busy: "Voice service is busy. Please try again in a moment.",
     disabled: "Voice is not enabled on this server yet.",
     tryAgain: "Please try again.",
+    speechFallback: "Your browser has no matching language voice; using its default voice.",
+    speechUnavailable: "Speech output is unavailable in this browser.",
     reviewTitle: "Review before saving",
     summary: "Review the recognized request. Nothing is saved until you confirm.",
     readOnly: "Read-only result",
@@ -123,6 +125,8 @@ const translations = {
     busy: "آواز کی سروس مصروف ہے۔ تھوڑی دیر بعد کوشش کریں۔",
     disabled: "اس سرور پر آواز کی سہولت فعال نہیں ہے۔",
     tryAgain: "دوبارہ کوشش کریں۔",
+    speechFallback: "اس زبان کی آواز دستیاب نہیں، براؤزر کی ڈیفالٹ آواز استعمال ہو رہی ہے۔",
+    speechUnavailable: "اس براؤزر میں بول کر جواب دینا دستیاب نہیں۔",
     reviewTitle: "محفوظ کرنے سے پہلے دیکھیں",
     summary: "درخواست کی پہچانی گئی معلومات دیکھیں۔ تصدیق سے پہلے کچھ محفوظ نہیں ہوتا۔",
     readOnly: "صرف پڑھنے کا نتیجہ",
@@ -179,6 +183,7 @@ export default function VoiceAssistant({
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [speechNotice, setSpeechNotice] = useState("");
   const [undoConfirm, setUndoConfirm] = useState(false);
   const [undoAvailable, setUndoAvailable] = useState(false);
   const [undoDraftId, setUndoDraftId] = useState("");
@@ -218,14 +223,72 @@ export default function VoiceAssistant({
     streamRef.current?.getTracks().forEach((track) => track.stop());
   }, []);
 
-  function speak(textToSpeak: string) {
-    if (!speakReplies || language !== "ur" || !("speechSynthesis" in window)) return;
-    const voice = window.speechSynthesis.getVoices().find((candidate) => candidate.lang.toLowerCase().startsWith("ur"));
-    if (!voice) return;
-    const utterance = new SpeechSynthesisUtterance(textToSpeak);
-    utterance.lang = "ur-PK";
-    utterance.voice = voice;
-    window.speechSynthesis.speak(utterance);
+  async function speak(textToSpeak: string) {
+    if (!speakReplies || !textToSpeak.trim()) return;
+    if (!("speechSynthesis" in window)) {
+      setSpeechNotice(strings.speechUnavailable);
+      return;
+    }
+
+    const synthesis = window.speechSynthesis;
+    const getVoices = () => {
+      const available = synthesis.getVoices();
+      if (available.length) return Promise.resolve(available);
+      return new Promise<SpeechSynthesisVoice[]>((resolve) => {
+        const finish = () => {
+          window.clearTimeout(timeout);
+          synthesis.removeEventListener("voiceschanged", finish);
+          resolve(synthesis.getVoices());
+        };
+        const timeout = window.setTimeout(finish, 1500);
+        synthesis.addEventListener("voiceschanged", finish, { once: true });
+      });
+    };
+
+    try {
+      const voices = await getVoices();
+      if (!voices.length) {
+        setSpeechNotice(strings.speechUnavailable);
+        return;
+      }
+      const prefix = language === "ur" ? "ur" : "en";
+      const voice = voices.find((candidate) => candidate.lang.toLowerCase().startsWith(prefix))
+        ?? voices.find((candidate) => candidate.default)
+        ?? voices[0];
+      setSpeechNotice(voice.lang.toLowerCase().startsWith(prefix) ? "" : strings.speechFallback);
+      synthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(textToSpeak);
+      utterance.lang = language === "ur" ? "ur-PK" : "en-US";
+      utterance.voice = voice;
+      utterance.onerror = () => setSpeechNotice(strings.speechUnavailable);
+      synthesis.speak(utterance);
+    } catch {
+      setSpeechNotice(strings.speechUnavailable);
+    }
+  }
+
+  function getSpokenReply(result: VoiceReply) {
+    if (result.readOnly && result.action === "daily_summary" &&
+        result.fields.sales !== undefined && result.fields.orders !== undefined &&
+        result.fields.expenses !== undefined) {
+      return language === "ur"
+        ? `آج کی فروخت ${result.fields.sales} ہے۔ آرڈرز ${result.fields.orders} تھے۔ اخراجات ${result.fields.expenses} تھے۔`
+        : `Today's sales were ${result.fields.sales}. There were ${result.fields.orders} orders and expenses were ${result.fields.expenses}.`;
+    }
+    if (result.readOnly && result.action === "check_balance" && result.fields.balance !== undefined) {
+      const label = language === "ur"
+        ? result.fields.balanceLabel === "Due" ? "واجب الادا" : result.fields.balanceLabel === "Advance" ? "پیشگی" : "حساب برابر"
+        : result.fields.balanceLabel ?? "Balance";
+      return language === "ur"
+        ? `${result.fields.customer ?? ""} کا ${label} بیلنس ${result.fields.balance} ہے۔`
+        : `${result.fields.customer ?? "Customer"} has a ${label.toLowerCase()} balance of ${result.fields.balance}.`;
+    }
+    return result.confirm_text || strings.summary;
+  }
+
+  function speakReply(result: VoiceReply) {
+    if (!speakReplies) return;
+    void speak(getSpokenReply(result));
   }
 
   function applyReply(result: VoiceReply) {
@@ -250,7 +313,8 @@ export default function VoiceAssistant({
     }));
     setReviewed(!result.needs_review);
     setError("");
-    speak(result.confirm_text);
+    setSpeechNotice("");
+    speakReply(result);
   }
 
   async function sendText() {
@@ -351,6 +415,7 @@ export default function VoiceAssistant({
   }
 
   async function chooseReadCustomer(candidate: CustomerCandidate) {
+    if (!reply) return;
     setBusy(true);
     setError("");
     try {
@@ -359,7 +424,9 @@ export default function VoiceAssistant({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "check_balance", customerId: candidate.id }),
       });
-      setReply((current) => current ? { ...current, fields: result.fields, ambiguities: {}, needs_review: false } : current);
+      const updatedReply = { ...reply, fields: result.fields, ambiguities: {}, needs_review: false };
+      setReply(updatedReply);
+      speakReply(updatedReply);
     } catch (failure) {
       setError(friendlyError(failure));
     } finally {
@@ -483,6 +550,7 @@ export default function VoiceAssistant({
             <label>{strings.language}<select value={language} onChange={(event) => onLanguageChange(event.target.value as VoiceLanguage)}><option value="en">English</option><option value="ur">اردو</option></select></label>
             <label className="voice-toggle"><input type="checkbox" checked={speakReplies} onChange={(event) => onSpeakRepliesChange(event.target.checked)} />{strings.speak}</label>
           </div>
+          {speechNotice && <p className="voice-intro" role="status">{speechNotice}</p>}
           <label className="voice-text-label">{strings.typeInstead}<textarea value={text} onChange={(event) => setText(event.target.value)} maxLength={2000} rows={3} placeholder={language === "ur" ? "اپنی درخواست لکھیں" : "Describe the sale, payment, expense, or customer"} /></label>
           <button className="button button-accent voice-submit" type="button" disabled={!enabled || !text.trim() || busy} onClick={() => void sendText()}><Send size={17} />{busy ? strings.listening : strings.send}</button>
         </>}
@@ -547,6 +615,7 @@ export default function VoiceAssistant({
             <button className="button button-accent" type="button" aria-label={strings.confirmLabel} disabled={!canSave} onClick={() => void confirm()}><Check size={18} />{busy ? strings.listening : strings.save}</button>
           </div>}
         </>}
+        {speechNotice && reply && <p className="voice-intro" role="status">{speechNotice}</p>}
         {error && <p className="voice-alert" role="alert">{error}</p>}
       </section>
     </div>}
