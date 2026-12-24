@@ -198,7 +198,7 @@ async function confirm(fixture: Fixture, draftId: string, choices: unknown = {})
 }
 
 describe("voice gateway contract and records", () => {
-  it("calls the fake service with internal headers and forces Urdu for audio", async () => {
+  it("calls the fake service with internal headers and lets the service detect the spoken language", async () => {
     brainResponse = responseFor("daily_summary");
     const audio = new File([new Uint8Array([1, 2, 3])], "sample.webm", { type: "audio/webm" });
     await understandAudio(audio);
@@ -206,7 +206,7 @@ describe("voice gateway contract and records", () => {
     expect(requestHeaders["x-client-id"]).toBe("local-test-client");
     expect(requestHeaders["content-type"]).toContain("multipart/form-data");
     expect(requestBody).toContain('name="language"');
-    expect(requestBody).toContain("ur");
+    expect(requestBody).toContain("auto");
   });
 
   it("creates a voice bill transactionally, snapshots a rounded override, and allows one undo", async () => {

@@ -5,7 +5,7 @@ const SILENCE_AFTER_SPEECH_MS = 1_600;
 const NO_SPEECH_MS = 8_000;
 const MIN_SPEECH_MS = 150;
 const NOISE_WINDOW_MS = 3_000;
-const MIN_THRESHOLD = 0.012;
+const MIN_THRESHOLD = 0.006;
 const MAX_THRESHOLD = 0.15;
 
 /** Decides when a speaker has finished, using loudness relative to recent background noise. */

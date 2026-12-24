@@ -112,6 +112,11 @@ async function postVoiceBrain(path: "understand" | "voice", body: BodyInit, cont
       signal: AbortSignal.timeout(20_000),
     });
     if (!response.ok) {
+      if (response.status === 422 && path === "understand") {
+        // Typed text is validated by this app, so a rejection means the two services disagree.
+        console.error("voice-brain rejected a typed request; it is probably running older code.");
+        throw new VoiceGatewayError("The voice service is out of date. Restart it, then try again.", 503);
+      }
       const status = [422, 413, 415, 429, 503].includes(response.status) ? response.status : 502;
       const message = status === 429
         ? "Voice service is busy. Please wait a moment and try again."
@@ -166,7 +171,7 @@ export function understandAudio(audio: File, products: string[] = []) {
           : audio.type.toLowerCase().includes("mpeg") || audio.type.toLowerCase().includes("mp3") ? "mp3"
             : "wav";
   form.append("audio", audio, `recording.${extension}`);
-  form.append("language", "ur");
+  form.append("language", "auto");
   form.append("products", JSON.stringify(products));
   return postVoiceBrain("voice", form);
 }

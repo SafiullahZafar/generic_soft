@@ -32,6 +32,11 @@ describe("silence detector", () => {
     expect(result.ms).toBeLessThan(7_500);
   });
 
+  it("hears a quiet voice", () => {
+    const result = run((ms) => (ms > 1_000 && ms < 4_000 ? speech(ms) * 0.05 : 0.002));
+    expect(result.decision).toBe("finished");
+  });
+
   it("gives up when nobody speaks and ignores a single click", () => {
     expect(run((ms) => (ms === 2_000 ? 0.5 : 0.003))).toEqual({ decision: "no-speech", ms: 8_000 });
   });

@@ -504,7 +504,7 @@ export default function VoiceAssistant({
       const audio = new File([blob], `recording.${extension}`, { type: mimeType });
       const form = new FormData();
       form.append("audio", audio);
-      form.append("language", "ur");
+      form.append("language", "auto");
       await handleReply(await requestJson<VoiceReply>("/api/voice/command", { method: "POST", body: form }));
     } catch (failure) {
       showFailure(failure);
@@ -522,7 +522,10 @@ export default function VoiceAssistant({
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        // Browser noise filters cut quiet words; the speech models cope better with the raw voice.
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 },
+      });
       streamRef.current = stream;
       const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
         ? "audio/webm;codecs=opus"
@@ -534,7 +537,7 @@ export default function VoiceAssistant({
         setError(strings.unsupported);
         return;
       }
-      const recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32_000 });
+      const recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 64_000 });
       recorderRef.current = recorder;
       chunksRef.current = [];
       discardRef.current = false;
