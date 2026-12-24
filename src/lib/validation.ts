@@ -108,29 +108,34 @@ const voiceActionSchema = z.enum([
   "check_stock",
   "check_balance",
   "daily_summary",
+  "print_bill",
   "unknown",
 ]);
 
+/** One task of a command. "Sell 3 cola, add 5 and print the bill" is three of them. */
+export const voiceStepSchema = z.object({
+  action: voiceActionSchema,
+  amount: decimalString.nullable().optional(),
+  customer: z.string().trim().max(160).nullable().optional(),
+  items: z.array(z.object({
+    name: z.string().trim().min(1).max(160),
+    quantity: decimalString.nullable().optional(),
+    unit: z.string().trim().min(1).max(24).nullable().optional(),
+    price: decimalString.nullable().optional(),
+    cost_price: decimalString.nullable().optional(),
+  })).max(100).default([]),
+  note: z.string().trim().max(500).nullable().optional(),
+  date: z.string().max(80).nullable().optional(),
+  language: z.string().max(16).optional(),
+  confidence: z.number().finite().min(0).max(1).optional(),
+  needs_review: z.boolean().default(false),
+  confirm_text: z.string().trim().max(1000).default("Please review and confirm."),
+});
+
 export const voiceBrainResponseSchema = z.object({
   provider: z.string().max(120).optional(),
-  result: z.object({
-    action: voiceActionSchema,
-    amount: decimalString.nullable().optional(),
-    customer: z.string().trim().max(160).nullable().optional(),
-    items: z.array(z.object({
-      name: z.string().trim().min(1).max(160),
-      quantity: decimalString.nullable().optional(),
-      unit: z.string().trim().min(1).max(24).nullable().optional(),
-      price: decimalString.nullable().optional(),
-      cost_price: decimalString.nullable().optional(),
-    })).max(100).default([]),
-    note: z.string().trim().max(500).nullable().optional(),
-    date: z.string().max(80).nullable().optional(),
-    language: z.string().max(16).optional(),
-    confidence: z.number().finite().min(0).max(1).optional(),
-    needs_review: z.boolean().default(false),
-    confirm_text: z.string().trim().max(1000).default("Please review and confirm."),
-  }),
+  result: voiceStepSchema,
+  more: z.array(voiceStepSchema).max(10).default([]),
   transcript: z.string().max(2000).optional(),
   stt_provider: z.string().max(120).nullable().optional(),
   llm_provider: z.string().max(120).nullable().optional(),
@@ -142,6 +147,8 @@ export const voiceCommandTextSchema = z.object({
   text: z.string().trim().min(1).max(500),
   replyLanguage: voiceLanguageSchema,
 });
+
+export const voiceNextStepSchema = z.object({ step: voiceStepSchema });
 
 export const voiceSpeakInputSchema = z.object({
   text: z.string().trim().min(1).max(200),

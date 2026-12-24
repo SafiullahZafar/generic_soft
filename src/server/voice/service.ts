@@ -117,7 +117,7 @@ function configuredRateLimit(name: "VOICE_MAX_PER_MINUTE" | "VOICE_MAX_PER_HOUR"
 
 function actionAllowed(role: AppRole, action: VoiceAction) {
   if (role !== "CASHIER") return true;
-  return ["add_bill", "add_credit", "receive_payment", "check_balance", "check_stock", "daily_summary"].includes(action);
+  return ["add_bill", "add_credit", "receive_payment", "check_balance", "check_stock", "daily_summary", "print_bill"].includes(action);
 }
 
 function assertActionAllowed(role: AppRole, action: VoiceAction) {
@@ -229,6 +229,18 @@ export async function getVoiceProductNames() {
   return products.map((product) => product.name);
 }
 
+// One command counts once against the limits but may hold up to this many steps, each with a draft.
+const MAX_STEPS_PER_COMMAND = 10;
+
+/** Limits the follow-up steps of a command, which never reach the AI service. */
+export async function enforceVoiceStepLimit(userId: string) {
+  const minuteAgo = new Date(Date.now() - 60_000);
+  const drafts = await prisma.voiceDraft.count({ where: { userId, createdAt: { gte: minuteAgo } } });
+  if (drafts >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 15) * MAX_STEPS_PER_COMMAND) {
+    throw new VoiceServiceError("Too many voice requests. Please wait a moment and try again.", 429);
+  }
+}
+
 export async function enforceVoiceRateLimit(userId: string) {
   const now = new Date();
   const minuteAgo = new Date(now.getTime() - 60_000);
@@ -242,8 +254,8 @@ export async function enforceVoiceRateLimit(userId: string) {
     ]);
     if (requestMinute >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 15) ||
         requestHour >= configuredRateLimit("VOICE_MAX_PER_HOUR", 120) ||
-        draftMinute >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 15) ||
-        draftHour >= configuredRateLimit("VOICE_MAX_PER_HOUR", 120)) {
+        draftMinute >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 15) * MAX_STEPS_PER_COMMAND ||
+        draftHour >= configuredRateLimit("VOICE_MAX_PER_HOUR", 120) * MAX_STEPS_PER_COMMAND) {
       throw new VoiceServiceError("Too many voice requests. Please wait a moment and try again.", 429);
     }
     await transaction.voiceRequestLog.create({ data: { userId } });
@@ -251,7 +263,7 @@ export async function enforceVoiceRateLimit(userId: string) {
 }
 
 function readOnlyResponse(
-  action: "check_balance" | "daily_summary" | "check_stock",
+  action: "check_balance" | "daily_summary" | "check_stock" | "print_bill",
   transcript: string | undefined,
   data: Record<string, unknown>,
 ) {
@@ -260,6 +272,7 @@ function readOnlyResponse(
     action,
     fields: data,
     confirm_text: action === "daily_summary" ? "Here is today's summary."
+      : action === "print_bill" ? "Here is the receipt."
       : action === "check_stock" ? "Here is the stock." : "Here is the customer balance.",
     needs_review: false,
     ambiguities: {},
@@ -304,11 +317,31 @@ export async function createVoiceCommand(
     const missing = resolution.items.find((item) => !item.candidateProductIds.length);
     if (missing) {
       throw new VoiceUnclearError(
-        `There is no product called "${missing.name}". Create it first, or say the name as it is in your list.`,
-        `${missing.name} نام کی کوئی پروڈکٹ نہیں ملی۔ پہلے اسے بنائیں یا صحیح نام بولیں۔`,
+        `There is no product called "${missing.name}". Create it first, or say the name as it is in your list.${result.items.length > 1 ? " The other products in this step were not changed either." : ""}`,
+        `${missing.name} نام کی کوئی پروڈکٹ نہیں ملی۔ پہلے اسے بنائیں یا صحیح نام بولیں۔${result.items.length > 1 ? " اس کے ساتھ والی پروڈکٹس بھی نہیں بدلیں۔" : ""}`,
         response.transcript,
       );
     }
+  }
+  if (result.action === "print_bill") {
+    const customerId = resolution.customer.resolvedId;
+    const order = result.customer && !customerId ? null : await prisma.order.findFirst({
+      where: { userId, status: "COMPLETED", ...(customerId ? { customerId } : {}) },
+      orderBy: { createdAt: "desc" },
+      include: {
+        items: true,
+        user: { select: { id: true, name: true, email: true } },
+        customer: { select: { id: true, name: true } },
+      },
+    });
+    if (!order) {
+      throw new VoiceUnclearError(
+        `You have no ${result.customer ? `bill for ${result.customer}` : "bill"} to print yet.`,
+        "پرنٹ کرنے کے لیے کوئی بل نہیں ملا۔",
+        response.transcript,
+      );
+    }
+    return readOnlyResponse("print_bill", response.transcript, { order });
   }
   if (result.action === "check_stock") {
     const productIds = resolution.items.flatMap((item) => item.candidateProductIds);

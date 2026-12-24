@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Mic, MicOff, RotateCcw, Send, X } from "lucide-react";
+import type { ApiOrder } from "../pos-app";
 import { createSilenceDetector, MAX_RECORDING_MS } from "./silence-detector";
 
 export type VoiceLanguage = "en" | "ur";
@@ -37,7 +38,11 @@ type VoiceFields = {
   orders?: number;
   expenses?: string;
   stock?: { name: string; stock: string; unit: string }[];
+  order?: ApiOrder;
 };
+/** What is finished and what is left of a command such as "sell 3 cola, add 5 and print the bill". */
+type CommandRun = { messages: string[]; draftIds: string[]; order: ApiOrder | null; rest: unknown[] };
+const emptyRun = (rest: unknown[] = []): CommandRun => ({ messages: [], draftIds: [], order: null, rest });
 type SavedReply = { message?: { en: string; ur: string } };
 type VoiceReply = {
   draftId: string | null;
@@ -48,6 +53,7 @@ type VoiceReply = {
   ambiguities: { customer?: CustomerCandidate[]; items?: DraftItem[] };
   transcript?: string;
   readOnly?: boolean;
+  nextSteps?: unknown[];
 };
 type EditableItem = { productId: string; quantity: string; unit: string; unitPrice: string };
 
@@ -84,6 +90,13 @@ const translations = {
     emptyStock: "No stock-tracked products yet.",
     autoIntro: "Say or type it, for example “add 10 chips in stock”. Clear commands are saved at once and can be undone for 2 minutes. If something is unclear, you will be asked first.",
     working: "Working…",
+    done: "Done",
+    stepsLeft: "Steps left after this one",
+    stepsSkipped: "The remaining steps were not done.",
+    tasksDone: "tasks done.",
+    printing: "Printing the receipt.",
+    undone: "Voice record undone.",
+    partlyUndone: "Some of it could not be undone:",
     newPrice: "New price",
     language: "Language",
     undo: "Undo",
@@ -134,6 +147,13 @@ const translations = {
     emptyStock: "ابھی کوئی اسٹاک والی پروڈکٹ نہیں۔",
     autoIntro: "بولیں یا لکھیں، مثلاً ”چپس کا اسٹاک دس بڑھا دو“۔ واضح حکم فوراً محفوظ ہو جاتا ہے اور دو منٹ تک واپس ہو سکتا ہے۔ کچھ واضح نہ ہو تو پہلے پوچھا جائے گا۔",
     working: "کام ہو رہا ہے…",
+    done: "ہو گیا",
+    stepsLeft: "اس کے بعد باقی کام",
+    stepsSkipped: "باقی کام نہیں کیے گئے۔",
+    tasksDone: "کام ہو گئے۔",
+    printing: "رسید پرنٹ ہو رہی ہے۔",
+    undone: "ریکارڈ واپس کر دیا گیا۔",
+    partlyUndone: "کچھ ریکارڈ واپس نہیں ہو سکا:",
     newPrice: "نئی قیمت",
     language: "زبان",
     undo: "واپس کریں",
@@ -211,6 +231,7 @@ export default function VoiceAssistant({
   autoSave,
   onAutoSaveChange,
   onRecordsChanged,
+  onPrintOrder,
 }: {
   language: VoiceLanguage;
   onLanguageChange: (language: VoiceLanguage) => void;
@@ -219,6 +240,7 @@ export default function VoiceAssistant({
   autoSave: boolean;
   onAutoSaveChange: (enabled: boolean) => void;
   onRecordsChanged: () => void;
+  onPrintOrder: (order: ApiOrder, message: string) => void;
 }) {
   const [enabled, setEnabled] = useState(false);
   const [open, setOpen] = useState(false);
@@ -243,7 +265,9 @@ export default function VoiceAssistant({
   const [speechNotice, setSpeechNotice] = useState("");
   const [undoConfirm, setUndoConfirm] = useState(false);
   const [undoAvailable, setUndoAvailable] = useState(false);
-  const [undoDraftId, setUndoDraftId] = useState("");
+  const [undoDraftIds, setUndoDraftIds] = useState<string[]>([]);
+  const [progress, setProgress] = useState("");
+  const runRef = useRef<CommandRun>(emptyRun());
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -264,13 +288,13 @@ export default function VoiceAssistant({
   }, []);
 
   useEffect(() => {
-    if (!undoAvailable) return;
+    if (!undoDraftIds.length) return;
     const timeout = window.setTimeout(() => {
       setUndoAvailable(false);
-      setUndoDraftId("");
+      setUndoDraftIds([]);
     }, 120_000);
     return () => window.clearTimeout(timeout);
-  }, [undoAvailable]);
+  }, [undoDraftIds]);
 
   const stopRecording = useCallback(() => {
     if (timerRef.current !== null) window.clearInterval(timerRef.current);
@@ -408,37 +432,118 @@ export default function VoiceAssistant({
     void speak(getSpokenReply(result));
   }
 
-  function finishSave(draftId: string, saved: SavedReply) {
-    const message = saved.message?.[language] ?? strings.spokenSaved;
-    setUndoDraftId(draftId);
-    setUndoAvailable(true);
-    setReply(null);
-    setSavedNotice(message);
-    onRecordsChanged();
-    void speak(message);
+  function noteSaved(draftId: string, saved: SavedReply) {
+    runRef.current.draftIds.push(draftId);
+    runRef.current.messages.push(saved.message?.[language] ?? strings.spokenSaved);
   }
 
-  /** Saves a request that needs no review; otherwise, or if saving fails, shows the form. */
+  /** Ends the command: reports what was done, offers one undo for all of it, and prints if asked. */
+  async function finishRun(problem = "") {
+    const { messages, draftIds, order } = runRef.current;
+    runRef.current = emptyRun();
+    setReply(null);
+    setProgress("");
+    const summary = [...messages, ...(order ? [strings.printing] : [])].join(" ");
+    setSavedNotice(summary);
+    setError(problem);
+    if (draftIds.length) {
+      setUndoDraftIds(draftIds);
+      setUndoAvailable(true);
+      onRecordsChanged();
+    }
+    // The speech service takes 200 characters, so a long list is spoken as a count.
+    const spokenSummary = summary.length + problem.length < 200 ? summary : `${messages.length} ${strings.tasksDone}`;
+    const spoken = speak([spokenSummary, problem].filter(Boolean).join(" "));
+    if (!order) return;
+    // The print dialog freezes the page, so give the spoken answer a moment to start.
+    await Promise.race([spoken, new Promise((resolve) => window.setTimeout(resolve, 2500))]);
+    setOpen(false);
+    onPrintOrder(order, summary);
+  }
+
+  /** Shows a step that needs the user, along with what is already done. */
+  function pauseRun(result: VoiceReply, problem = "") {
+    const { messages, draftIds, rest } = runRef.current;
+    setProgress([
+      messages.length ? `${strings.done}: ${messages.join(" ")}` : "",
+      rest.length ? `${strings.stepsLeft}: ${rest.length}` : "",
+    ].filter(Boolean).join(" · "));
+    if (draftIds.length) {
+      setUndoDraftIds([...draftIds]);
+      setUndoAvailable(true);
+      onRecordsChanged();
+    }
+    applyReply(result, !problem);
+    if (problem) {
+      setError(problem);
+      void speak(problem);
+    }
+  }
+
+  /** Works through a command step by step, stopping at the first one that needs the user. */
+  async function runSteps(first: VoiceReply | null) {
+    const run = runRef.current;
+    let current = first;
+    while (true) {
+      if (!current) {
+        if (!run.rest.length) return finishRun();
+        const [step] = run.rest.splice(0, 1);
+        try {
+          current = await requestJson<VoiceReply>("/api/voice/next", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ step }),
+          });
+        } catch (failure) {
+          return finishRun([friendlyError(failure), run.rest.length ? strings.stepsSkipped : ""].filter(Boolean).join(" "));
+        }
+      }
+      if (current.fields.order) {
+        run.order = current.fields.order;
+      } else if (current.readOnly) {
+        const onlyStep = !run.rest.length && !run.messages.length && !run.order;
+        if (onlyStep || current.ambiguities.customer?.length) return pauseRun(current);
+        run.messages.push(getSpokenReply(current));
+      } else {
+        if (!autoSave || !current.draftId || current.needs_review) return pauseRun(current);
+        try {
+          noteSaved(current.draftId, await requestJson<SavedReply>("/api/voice/confirm", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ draftId: current.draftId, choices: {
+              ...(current.fields.product ? { product: productChoice(current.fields.product) } : {}),
+              ...(current.action === "add_customer" && current.fields.customer
+                ? { createCustomerName: current.fields.customer } : {}),
+            } }),
+          }));
+        } catch (failure) {
+          return pauseRun(current, friendlyError(failure));
+        }
+      }
+      current = null;
+    }
+  }
+
   async function handleReply(result: VoiceReply) {
-    if (!autoSave || !result.draftId || result.needs_review) {
-      applyReply(result);
+    runRef.current = emptyRun(result.nextSteps);
+    await runSteps(result);
+  }
+
+  /** Closes an answer; when it was one step of a longer command, the next steps follow. */
+  async function closeAnswer() {
+    const run = runRef.current;
+    if (!reply || (!run.rest.length && !run.messages.length && !run.order)) {
+      setReply(null);
+      setProgress("");
       return;
     }
+    if (reply.fields.balance !== undefined) run.messages.push(getSpokenReply(reply));
+    setBusy(true);
+    setReply(null);
     try {
-      const saved = await requestJson<SavedReply>("/api/voice/confirm", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ draftId: result.draftId, choices: {
-          ...(result.fields.product ? { product: productChoice(result.fields.product) } : {}),
-          ...(result.action === "add_customer" && result.fields.customer
-            ? { createCustomerName: result.fields.customer } : {}),
-        } }),
-      });
-      finishSave(result.draftId, saved);
-    } catch (failure) {
-      applyReply(result, false);
-      setError(friendlyError(failure));
-      void speak(friendlyError(failure));
+      await runSteps(null);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -663,7 +768,9 @@ export default function VoiceAssistant({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ draftId: reply.draftId, choices }),
       });
-      finishSave(reply.draftId, saved);
+      noteSaved(reply.draftId, saved);
+      setReply(null);
+      await runSteps(null);
     } catch (failure) {
       setError(friendlyError(failure));
     } finally {
@@ -684,7 +791,8 @@ export default function VoiceAssistant({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ draftId: reply.draftId }),
       });
-      setReply(null);
+      // Later steps may build on this one, so cancelling it stops them as well.
+      await finishRun(runRef.current.rest.length ? strings.stepsSkipped : "");
     } catch (failure) {
       setError(friendlyError(failure));
     } finally {
@@ -693,25 +801,28 @@ export default function VoiceAssistant({
   }
 
   async function undo() {
-    if (!undoDraftId) return;
+    if (!undoDraftIds.length) return;
     setBusy(true);
-    try {
-      await requestJson("/api/voice/undo", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ draftId: undoDraftId }),
-      });
-      setUndoAvailable(false);
-      setUndoDraftId("");
-      setUndoConfirm(false);
-      setError("");
-      setSavedNotice(language === "ur" ? "ریکارڈ واپس کر دیا گیا۔" : "Voice record undone.");
-      onRecordsChanged();
-    } catch (failure) {
-      setError(friendlyError(failure));
-    } finally {
-      setBusy(false);
+    const problems: string[] = [];
+    // Newest first: a sale has to be reversed before the stock it was sold from.
+    for (const draftId of [...undoDraftIds].reverse()) {
+      try {
+        await requestJson("/api/voice/undo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ draftId }),
+        });
+      } catch (failure) {
+        problems.push(friendlyError(failure));
+      }
     }
+    setUndoAvailable(false);
+    setUndoDraftIds([]);
+    setUndoConfirm(false);
+    setSavedNotice(problems.length < undoDraftIds.length ? strings.undone : "");
+    setError(problems.length ? `${strings.partlyUndone} ${problems.join(" ")}` : "");
+    onRecordsChanged();
+    setBusy(false);
   }
 
   function updateItem(index: number, patch: Partial<EditableItem>) {
@@ -764,6 +875,7 @@ export default function VoiceAssistant({
           <button className="button button-accent voice-submit" type="button" disabled={!enabled || !text.trim() || busy} onClick={() => void sendText()}><Send size={17} />{busy ? strings.working : strings.send}</button>
         </>}
         {reply && <>
+          {progress && <p className="voice-saved" role="status">{progress}</p>}
           <p className="voice-intro">{getSpokenReply(reply)}</p>
           {reply.transcript && <div className="voice-transcript"><small>{language === "ur" ? "سنی گئی بات" : "Transcript"}</small><p>{reply.transcript}</p></div>}
           {reply.readOnly && <div className="voice-read-result">
@@ -833,7 +945,7 @@ export default function VoiceAssistant({
             })}
             {reply.needs_review && <label className="voice-review-check"><input type="checkbox" checked={reviewed} onChange={(event) => setReviewed(event.target.checked)} />{strings.review}</label>}
           </>}
-          {reply.readOnly && <button className="button button-outline voice-submit" type="button" onClick={() => setReply(null)}>{strings.cancel}</button>}
+          {reply.readOnly && <button className="button button-outline voice-submit" type="button" disabled={busy} onClick={() => void closeAnswer()}>{strings.cancel}</button>}
           {!reply.readOnly && <div className="voice-actions">
             <button className="button button-danger" type="button" disabled={busy} onClick={() => void cancelDraft()}>{strings.cancel}</button>
             <button className="button button-accent" type="button" aria-label={strings.confirmLabel} disabled={!canSave} onClick={() => void confirm()}><Check size={18} />{busy ? strings.working : strings.save}</button>

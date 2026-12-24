@@ -152,7 +152,7 @@ type ApiMovement = {
   user: { name: string } | null;
   createdAt: string;
 };
-type ApiOrder = {
+export type ApiOrder = {
   id: string;
   orderNumber: string;
   createdAt: string;
@@ -754,6 +754,14 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const addNotice = (message: string) => {
     setNotice(message);
     window.setTimeout(() => setNotice(""), 3200);
+  };
+
+  const printVoiceOrder = (order: ApiOrder, message: string) => {
+    setSelectedOrder(fromApiOrder(order));
+    setDialog("order");
+    addNotice(message);
+    // Wait until the receipt and its logo are on screen.
+    window.setTimeout(() => window.print(), 400);
   };
 
   const loadWorkspace = useCallback(async (user: { role: AppRole; name: string }) => {
@@ -2068,6 +2076,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         autoSave={autoSaveVoice}
         onAutoSaveChange={setAutoSaveVoice}
         onRecordsChanged={() => void refreshAfterVoiceChange()}
+        onPrintOrder={printVoiceOrder}
       />
       {notice && <div className="toast"><span className="toast-check"><Check size={14} /></span>{notice}<button onClick={() => setNotice("")} aria-label="Dismiss"><X size={15} /></button></div>}
 

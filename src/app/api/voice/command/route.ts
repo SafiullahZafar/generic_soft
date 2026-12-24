@@ -1,8 +1,8 @@
 import { requireRole } from "@/lib/auth";
 import { voiceCommandTextSchema, voiceBrainResponseSchema, voiceLanguageSchema } from "@/lib/validation";
-import { understandAudio, understandText, voiceAudioByteLimit, VoiceGatewayError } from "@/server/voice/gateway";
-import { createVoiceCommand, enforceVoiceRateLimit, getVoiceProductNames, VoiceServiceError, VoiceUnclearError } from "@/server/voice/service";
-import { ZodError } from "zod";
+import { understandAudio, understandText, voiceAudioByteLimit } from "@/server/voice/gateway";
+import { createVoiceCommand, enforceVoiceRateLimit, getVoiceProductNames, VoiceServiceError } from "@/server/voice/service";
+import { voiceErrorResponse } from "@/server/voice/error-response";
 
 const allowedAudioTypes = new Map([
   ["audio/webm", "webm"],
@@ -16,20 +16,6 @@ const allowedAudioTypes = new Map([
   ["audio/x-wav", "wav"],
   ["audio/wave", "wav"],
 ]);
-
-function responseError(error: unknown) {
-  if (error instanceof VoiceUnclearError) {
-    return Response.json({ error: error.message, spoken: error.spoken, transcript: error.transcript }, { status: error.status });
-  }
-  if (error instanceof VoiceGatewayError || error instanceof VoiceServiceError) {
-    return Response.json({ error: error.message }, { status: error.status });
-  }
-  if (error instanceof ZodError) {
-    return Response.json({ error: "Voice service returned an invalid response. Please try again." }, { status: 502 });
-  }
-  console.error("Voice command failed.");
-  return Response.json({ error: "Voice request failed. Please try again." }, { status: 500 });
-}
 
 export async function POST(request: Request) {
   const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
@@ -93,9 +79,10 @@ export async function POST(request: Request) {
       parsed,
     );
     status = 200;
-    return Response.json(result);
+    // Later steps may depend on earlier ones, so the browser asks for them one at a time.
+    return Response.json({ ...result, nextSteps: parsed.more });
   } catch (error) {
-    const response = responseError(error);
+    const response = voiceErrorResponse(error);
     status = response.status;
     return response;
   } finally {

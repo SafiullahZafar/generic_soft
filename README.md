@@ -116,6 +116,8 @@ Voice is disabled unless `VOICE_ENABLED=true` and all of `VOICE_BRAIN_URL`, `VOI
 
 Recording ends by itself about 1.6 seconds after the user stops speaking (60 seconds at most); if nobody speaks for 8 seconds it is discarded. The user can also type a request of up to 500 characters. The app validates the voice-brain response, resolves names and products, and stores a five-minute draft; and **clear requests are saved at once** while "Save clear commands without asking" is on (the default; stored per browser). Turn it off to review every request. Ambiguous matches, missing details, price overrides, unit conversions, low confidence, and any number that was not actually spoken always open the review form first. `check_balance`, `check_stock`, and `daily_summary` are read-only. Voice can also add or remove stock and change selling prices (Admins and Managers). New products can be added by voice with a name, price, cost, opening stock, unit, and category. Active product names (never customers or prices) are sent with each command so misspelled or Urdu names map to real products. Voice cannot issue refunds or delete records. Voice-created records can be undone by the confirming user for two minutes after an explicit confirmation; afterward the normal permission-controlled workflows apply.
 
+One command may hold several tasks, for example "sell 3 cola, add 5 in stock and print the bill". They are done in the order spoken. Clear steps are saved at once; a step that is unclear or fails pauses the command and shows its form, and cancelling that form skips the steps after it. One Undo reverses every saved step, newest first. Only the first call uses AI; `/api/voice/next` prepares the later steps. "Print the bill" opens the user's latest completed order and the browser's print dialog.
+
 Audio is limited by `VOICE_MAX_AUDIO_BYTES` (default 1,000,000 bytes) and accepted types are WebM, Ogg, MP4/M4A, MP3, and WAV. Audio and transcripts are not stored. When "Speak replies" is on, Urdu replies are read by voice-brain (`TTS_ENABLED=true` there), falling back to the browser's own voice. Draft payload and edit-audit data are set to NULL after 24 hours; run the cleanup script hourly, for example:
 
 ```cron
@@ -163,7 +165,7 @@ All business endpoints require the HTTP-only session cookie created by login. In
 | `/logo` | Public image response for the saved business logo |
 | `/api/reports?from=...&to=...` | Sales, purchasing, supplier, expense, valuation, and P&L data |
 | `/api/reports/receivables` | Customer balances and receivables |
-| `/api/voice/command`, `/api/voice/confirm`, `/api/voice/cancel`, `/api/voice/read`, `/api/voice/undo`, `/api/voice/speak`, `/api/voice/status` | Authenticated voice gateway, review drafts, read-only queries, and undo |
+| `/api/voice/command`, `/api/voice/next`, `/api/voice/confirm`, `/api/voice/cancel`, `/api/voice/read`, `/api/voice/undo`, `/api/voice/speak`, `/api/voice/status` | Authenticated voice gateway, review drafts, read-only queries, and undo |
 
 Voice roles follow the existing permission helper: Cashiers may create bills, credit sales, and receive payments, and may query balances, stock, and daily summaries. Managers and Admins may also create expenses, customers, and products, adjust stock, and change prices. The system keeps only draft status, action, result reference, and timestamps after the 24-hour payload purge.
 

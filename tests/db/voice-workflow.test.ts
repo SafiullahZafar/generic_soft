@@ -11,7 +11,7 @@ const prisma = new PrismaClient();
 type BrainPayload = {
   provider: string;
   result: {
-    action: "add_bill" | "add_expense" | "add_credit" | "receive_payment" | "add_customer" | "add_product" | "add_stock" | "remove_stock" | "update_price" | "check_stock" | "unknown" | "check_balance" | "daily_summary";
+    action: "add_bill" | "add_expense" | "add_credit" | "receive_payment" | "add_customer" | "add_product" | "add_stock" | "remove_stock" | "update_price" | "check_stock" | "print_bill" | "unknown" | "check_balance" | "daily_summary";
     amount?: string | null;
     customer?: string | null;
     items?: { name: string; quantity: string | null; unit: string | null; price?: string | null; cost_price?: string | null }[];
@@ -177,7 +177,7 @@ async function cleanupFixture(fixture: Fixture) {
   });
 }
 
-async function getDraft(fixture: Fixture, payload: BrainPayload, role: "ADMIN" | "MANAGER" | "CASHIER" = "ADMIN") {
+async function getDraft(fixture: Fixture, payload: unknown, role: "ADMIN" | "MANAGER" | "CASHIER" = "ADMIN") {
   brainResponse = payload;
   const raw = await understandText("test request");
   expect(requestHeaders["x-internal-key"]).toBe("local-test-key");
@@ -491,6 +491,41 @@ describe("voice gateway contract and records", () => {
     const summary = await getDraft(fixture, responseFor("daily_summary"));
     expect("readOnly" in summary && summary.readOnly).toBe(true);
     expect(await prisma.voiceDraft.count({ where: { userId: fixture.userId } })).toBe(0);
+  });
+
+  it("does the steps of one command in order: new product, sale of it, stock and receipt", async () => {
+    const fixture = await createFixture();
+    await expect(getDraft(fixture, responseFor("print_bill"))).rejects.toMatchObject({ status: 422 });
+    const name = `Step Cola ${randomUUID().slice(0, 8)}`;
+    const command = voiceBrainResponseSchema.parse({
+      ...responseFor("add_product", { items: [{ name, quantity: "10", unit: "piece", price: "50" }] }),
+      more: [
+        responseFor("add_bill", { items: [{ name, quantity: "3", unit: "piece" }] }).result,
+        responseFor("add_stock", { items: [{ name, quantity: "5", unit: "piece" }] }).result,
+        responseFor("print_bill").result,
+      ],
+    });
+    const created = await getDraft(fixture, command);
+    await confirmVoiceDraft(fixture.userId, "ADMIN", voiceConfirmInputSchema.parse({
+      draftId: created.draftId,
+      choices: { product: { name, category: "General", price: "50", stock: "10", unit: "PIECE" } },
+    }));
+    for (const step of command.more.slice(0, 2)) {
+      const draft = await getDraft(fixture, { result: step });
+      expect(draft.needs_review).toBe(false);
+      await confirm(fixture, draft.draftId!);
+    }
+    const product = await prisma.product.findFirstOrThrow({ where: { name } });
+    expect(product.stock.toNumber()).toBe(12);
+
+    const receipt = await getDraft(fixture, { result: command.more[2] }, "CASHIER");
+    expect(receipt).toMatchObject({ draftId: null, readOnly: true, action: "print_bill" });
+    const { order } = receipt.fields as { order: { id: string; items: { productName: string; quantity: Prisma.Decimal }[] } };
+    expect(order.items.map((item) => [item.productName, item.quantity.toNumber()])).toEqual([[name, 3]]);
+
+    await prisma.stockMovement.deleteMany({ where: { productId: product.id } });
+    await prisma.order.delete({ where: { id: order.id } });
+    await prisma.product.delete({ where: { id: product.id } });
   });
 
   it("rejects unauthorized actions, out-of-range values, expired drafts, and cross-user confirmation", async () => {
