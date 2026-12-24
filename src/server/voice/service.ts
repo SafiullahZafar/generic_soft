@@ -6,6 +6,7 @@ import {
   customerCreateInput,
   customerPaymentInput,
   expenseInput,
+  productInput,
   saleInput,
   voiceBrainResponseSchema,
   voiceConfirmInputSchema,
@@ -13,10 +14,11 @@ import {
 import { decimal, money } from "@/lib/decimal-math";
 import { createCustomer, createCustomerPayment, getCustomerBalance } from "@/server/services/customer-service";
 import { createExpense } from "@/server/services/expense-service";
+import { createProduct } from "@/server/services/product-service";
 import { createOrder, type OrderLineOverride } from "@/server/services/order-service";
 import { isValidBaseQuantity, normalizeQuantity, type InputUnit } from "@/server/services/quantity-units";
 import { normalizeText } from "@/server/services/normalize-text";
-import { resolveVoiceEntities } from "@/server/voice/resolve";
+import { normalizeInputUnit, resolveVoiceEntities } from "@/server/voice/resolve";
 import { voiceAmountLimit, voiceRateLimit, VoiceGatewayError } from "@/server/voice/gateway";
 import { prisma } from "@/lib/prisma";
 import type { AppRole } from "@/lib/auth";
@@ -24,6 +26,7 @@ import type { AppRole } from "@/lib/auth";
 type VoiceAction = z.infer<typeof voiceBrainResponseSchema>["result"]["action"];
 type CommandResult = z.infer<typeof voiceBrainResponseSchema>["result"];
 type ConfirmChoices = z.infer<typeof voiceConfirmInputSchema>["choices"];
+type ItemChoice = NonNullable<ConfirmChoices["items"]>[number];
 
 const storedPayloadSchema = z.object({
   result: voiceBrainResponseSchema.shape.result,
@@ -62,12 +65,37 @@ const storedPayloadSchema = z.object({
   needsReview: z.boolean(),
 });
 
+type StoredItem = z.infer<typeof storedPayloadSchema>["resolution"]["items"][number];
+
+const priceAuditSchema = z.object({
+  previousPrices: z.array(z.object({ productId: z.number(), before: z.string(), after: z.string() })).min(1),
+});
+
 export class VoiceServiceError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
     this.name = "VoiceServiceError";
   }
 }
+
+/** The request was heard but cannot be acted on. `spoken` is the Urdu wording of the same problem. */
+export class VoiceUnclearError extends VoiceServiceError {
+  constructor(message: string, readonly spoken: string, readonly transcript?: string) {
+    super(message, 422);
+    this.name = "VoiceUnclearError";
+  }
+}
+
+type VoiceMessage = { en: string; ur: string };
+type CreatedRecord = {
+  resultRef: string;
+  recordId: string | number;
+  message: VoiceMessage;
+  previousPrices?: { productId: number; before: string; after: string }[];
+};
+
+const STOCK_ACTIONS: VoiceAction[] = ["add_stock", "remove_stock"];
+const CATALOG_ACTIONS: VoiceAction[] = [...STOCK_ACTIONS, "update_price"];
 
 function configuredAmountLimit() {
   try {
@@ -89,7 +117,7 @@ function configuredRateLimit(name: "VOICE_MAX_PER_MINUTE" | "VOICE_MAX_PER_HOUR"
 
 function actionAllowed(role: AppRole, action: VoiceAction) {
   if (role !== "CASHIER") return true;
-  return ["add_bill", "add_credit", "receive_payment", "check_balance", "daily_summary"].includes(action);
+  return ["add_bill", "add_credit", "receive_payment", "check_balance", "check_stock", "daily_summary"].includes(action);
 }
 
 function assertActionAllowed(role: AppRole, action: VoiceAction) {
@@ -101,9 +129,59 @@ function assertActionAllowed(role: AppRole, action: VoiceAction) {
 function checkAmount(value: string | null | undefined, field: string) {
   if (value === null || value === undefined) return;
   const amount = decimal(value);
-  if (!amount.isPositive() || amount.gt(configuredAmountLimit())) {
+  if (!amount.gt(0) || amount.gt(configuredAmountLimit())) {
     throw new VoiceServiceError(`${field} must be greater than zero and within the configured voice amount limit.`, 422);
   }
+}
+
+function resolveSpokenDay(value: string | null | undefined) {
+  if (value !== "today" && value !== "yesterday") return value ?? null;
+  const day = new Date();
+  if (value === "yesterday") day.setDate(day.getDate() - 1);
+  day.setHours(12, 0, 0, 0);
+  return day.toISOString();
+}
+
+function balanceLabel(balance: Prisma.Decimal) {
+  if (balance.isZero()) return "Settled";
+  return balance.isPositive() ? "Due" : "Advance";
+}
+
+async function ensureQuickSaleProduct() {
+  const existing = await prisma.product.findUnique({ where: { sku: "SYSTEM-QUICK-SALE" }, select: { id: true } });
+  if (existing) return;
+  const category = await prisma.category.upsert({ where: { name: "General" }, create: { name: "General" }, update: {} });
+  await prisma.product.upsert({
+    where: { sku: "SYSTEM-QUICK-SALE" },
+    create: {
+      sku: "SYSTEM-QUICK-SALE", name: "Quick sale", price: "0.01", costPrice: "0", stock: "0", reorderLevel: "0",
+      trackStock: false, isSystem: true, categoryId: category.id,
+    },
+    update: {},
+  });
+}
+
+async function buildProductFields(result: CommandResult) {
+  const item = result.items[0];
+  const spokenUnit = item?.unit ? normalizeInputUnit(item.unit) : "PIECE";
+  const unit = spokenUnit === "KG" || spokenUnit === "LITER" ? spokenUnit : "PIECE";
+  const categories = await prisma.category.findMany({
+    orderBy: { name: "asc" },
+    select: { name: true },
+  });
+  const spokenCategory = normalizeText(result.note ?? "");
+  const matched = categories.find((category) => spokenCategory && normalizeText(category.name) === spokenCategory);
+  return {
+    name: item?.name ?? "",
+    category: matched?.name ?? "General",
+    price: item?.price ?? "",
+    costPrice: item?.cost_price ?? "",
+    stock: item?.quantity ?? "0",
+    unit,
+    categories: categories.map((category) => category.name),
+    needsReview: result.items.length !== 1 || !item?.price ||
+      Boolean(item?.unit && spokenUnit !== unit) || Boolean(spokenCategory && !matched),
+  };
 }
 
 function parseVoiceDate(value: string | null | undefined) {
@@ -117,6 +195,9 @@ function parseVoiceDate(value: string | null | undefined) {
 
 function buildNeedsReview(result: CommandResult, resolution: Awaited<ReturnType<typeof resolveVoiceEntities>>) {
   return result.needs_review ||
+    (!["add_product", "update_price"].includes(result.action) && result.items.some((item) => !item.quantity)) ||
+    (CATALOG_ACTIONS.includes(result.action) && !result.items.length) ||
+    (result.action === "update_price" && result.items.some((item) => !item.price)) ||
     (result.confidence !== undefined && result.confidence < 0.7) ||
     resolution.customer.needsChoice ||
     (result.action === "add_expense" && Boolean(resolution.category?.ambiguous || !resolution.category?.id)) ||
@@ -127,6 +208,25 @@ function buildNeedsReview(result: CommandResult, resolution: Awaited<ReturnType<
     (result.action === "add_expense" && (!result.amount || !result.note)) ||
     (result.action === "receive_payment" && (!result.amount || !resolution.customer.resolvedId)) ||
     (result.action === "add_customer" && !result.customer);
+}
+
+function maximumQuantity(action: VoiceAction) {
+  return STOCK_ACTIONS.includes(action) ? 10_000 : 1000;
+}
+
+function plainNumber(value: Prisma.Decimal) {
+  return value.toDecimalPlaces(3).toString();
+}
+
+/** Active product names, sent with each command so misspelled or Urdu names map to real products. */
+export async function getVoiceProductNames() {
+  const products = await prisma.product.findMany({
+    where: { isActive: true, isSystem: false },
+    orderBy: { updatedAt: "desc" },
+    take: 200,
+    select: { name: true },
+  });
+  return products.map((product) => product.name);
 }
 
 export async function enforceVoiceRateLimit(userId: string) {
@@ -140,9 +240,9 @@ export async function enforceVoiceRateLimit(userId: string) {
       transaction.voiceDraft.count({ where: { userId, createdAt: { gte: minuteAgo } } }),
       transaction.voiceDraft.count({ where: { userId, createdAt: { gte: hourAgo } } }),
     ]);
-    if (requestMinute >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 6) ||
+    if (requestMinute >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 15) ||
         requestHour >= configuredRateLimit("VOICE_MAX_PER_HOUR", 120) ||
-        draftMinute >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 6) ||
+        draftMinute >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 15) ||
         draftHour >= configuredRateLimit("VOICE_MAX_PER_HOUR", 120)) {
       throw new VoiceServiceError("Too many voice requests. Please wait a moment and try again.", 429);
     }
@@ -151,7 +251,7 @@ export async function enforceVoiceRateLimit(userId: string) {
 }
 
 function readOnlyResponse(
-  action: "check_balance" | "daily_summary",
+  action: "check_balance" | "daily_summary" | "check_stock",
   transcript: string | undefined,
   data: Record<string, unknown>,
 ) {
@@ -159,7 +259,8 @@ function readOnlyResponse(
     draftId: null,
     action,
     fields: data,
-    confirm_text: action === "daily_summary" ? "Here is today's summary." : "Here is the customer balance.",
+    confirm_text: action === "daily_summary" ? "Here is today's summary."
+      : action === "check_stock" ? "Here is the stock." : "Here is the customer balance.",
     needs_review: false,
     ambiguities: {},
     transcript,
@@ -173,21 +274,54 @@ export async function createVoiceCommand(
   rawResponse: unknown,
 ) {
   const response = voiceBrainResponseSchema.parse(rawResponse);
-  const result = response.result;
+  const result = { ...response.result, date: resolveSpokenDay(response.result.date) };
   assertActionAllowed(role, result.action);
   if (result.action === "unknown") {
-    throw new VoiceServiceError("I couldn't identify that request. Please try again or type it instead.", 422);
+    const heard = response.transcript?.trim();
+    throw new VoiceUnclearError(
+      `${heard ? `I heard "${heard}", but` : "I"} couldn't tell what to do. Say the action and the product, for example "add 10 chips in stock" or "sell 2 chips".`,
+      result.confirm_text,
+      heard,
+    );
   }
   checkAmount(result.amount, "Amount");
   for (const item of result.items) {
-    const quantity = decimal(item.quantity);
-    if (!quantity.isPositive() || quantity.gt(1000)) {
-      throw new VoiceServiceError("Each item quantity must be greater than zero and no more than 1000.", 422);
+    if (result.action !== "add_product" && item.quantity) {
+      const quantity = decimal(item.quantity);
+      if (!quantity.gt(0) || quantity.gt(maximumQuantity(result.action))) {
+        throw new VoiceServiceError(`Each item quantity must be greater than zero and no more than ${maximumQuantity(result.action)}.`, 422);
+      }
     }
     checkAmount(item.price, "Item price");
   }
 
+  if (result.action === "add_bill" || result.action === "add_credit") await ensureQuickSaleProduct();
   const resolution = await resolveVoiceEntities(prisma, result);
+  if (CATALOG_ACTIONS.includes(result.action) || result.action === "check_stock") {
+    if (!result.items.length && result.action !== "check_stock") {
+      throw new VoiceUnclearError("Which product? Say its name too.", "کون سی پروڈکٹ؟ نام بھی بولیں۔", response.transcript);
+    }
+    const missing = resolution.items.find((item) => !item.candidateProductIds.length);
+    if (missing) {
+      throw new VoiceUnclearError(
+        `There is no product called "${missing.name}". Create it first, or say the name as it is in your list.`,
+        `${missing.name} نام کی کوئی پروڈکٹ نہیں ملی۔ پہلے اسے بنائیں یا صحیح نام بولیں۔`,
+        response.transcript,
+      );
+    }
+  }
+  if (result.action === "check_stock") {
+    const productIds = resolution.items.flatMap((item) => item.candidateProductIds);
+    const products = await prisma.product.findMany({
+      where: { isActive: true, isSystem: false, trackStock: true, ...(productIds.length ? { id: { in: productIds } } : {}) },
+      orderBy: { stock: "asc" },
+      take: 10,
+      select: { name: true, stock: true, unit: true },
+    });
+    return readOnlyResponse("check_stock", response.transcript, {
+      stock: products.map((product) => ({ name: product.name, stock: plainNumber(product.stock), unit: product.unit })),
+    });
+  }
   if (result.action === "daily_summary") {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
@@ -217,7 +351,7 @@ export async function createVoiceCommand(
         customerId: resolution.customer.resolvedId,
         customer: resolution.customer.candidates[0]?.name ?? result.customer,
         balance: balance.toFixed(2),
-        balanceLabel: balance.isPositive() ? "Due" : balance.isNegative() ? "Advance" : "Settled",
+        balanceLabel: balanceLabel(balance),
       });
     }
     return {
@@ -227,7 +361,8 @@ export async function createVoiceCommand(
     };
   }
 
-  const needsReview = buildNeedsReview(result, resolution);
+  const product = result.action === "add_product" ? await buildProductFields(result) : null;
+  const needsReview = buildNeedsReview(result, resolution) || Boolean(product?.needsReview);
   const payload = storedPayloadSchema.parse({ result, resolution, needsReview });
   const draft = await prisma.voiceDraft.create({
     data: {
@@ -251,6 +386,7 @@ export async function createVoiceCommand(
       date: result.date ?? null,
       category: resolution.category,
       categoryCandidates: resolution.category?.candidates ?? [],
+      product,
     },
     confirm_text: result.confirm_text,
     needs_review: needsReview,
@@ -316,14 +452,133 @@ async function ensureCustomerChoice(
   return customer.id;
 }
 
+async function chosenProduct(
+  transaction: PrismaTypes.TransactionClient,
+  item: StoredItem,
+  productId: number | null | undefined,
+) {
+  if (!productId) throw new VoiceServiceError(`Choose a product for ${item.name}.`, 422);
+  if (!item.candidateProductIds.includes(productId)) {
+    const normalMatch = await transaction.product.findFirst({
+      where: {
+        id: productId,
+        isActive: true,
+        OR: [
+          { name: { equals: item.name } },
+          { aliases: { some: { normalizedAlias: normalizeText(item.name) } } },
+        ],
+      },
+    });
+    if (!normalMatch) throw new VoiceServiceError("Choose a product from the matching options.", 422);
+  }
+  const product = await transaction.product.findFirst({ where: { id: productId, isActive: true } });
+  if (!product || (product.isSystem && product.sku !== "SYSTEM-QUICK-SALE")) {
+    throw new VoiceServiceError("That product is unavailable for voice commands.", 422);
+  }
+  return product;
+}
+
+function chosenQuantity(
+  item: StoredItem,
+  choice: ItemChoice | undefined,
+  product: { name: string; unit: "KG" | "PIECE" | "LITER" },
+  action: VoiceAction,
+) {
+  const fromUnit = normalizeInputUnit(choice?.unit ?? item.inputUnit) as InputUnit | null;
+  if (!fromUnit) throw new VoiceServiceError(`Choose a supported unit for ${item.name}.`, 422);
+  if (item.needsUnitChoice && !choice?.unit) {
+    throw new VoiceServiceError(`Confirm the unit for ${item.name} before saving.`, 422);
+  }
+  const spoken = decimal(choice?.quantity ?? item.quantity);
+  if (spoken.gt(maximumQuantity(action))) {
+    throw new VoiceServiceError(`Quantity for ${product.name} must be no more than ${maximumQuantity(action)}.`, 422);
+  }
+  const quantity = normalizeQuantity(spoken, fromUnit, product.unit);
+  if (!quantity.gt(0) || !isValidBaseQuantity(quantity, product.unit)) {
+    throw new VoiceServiceError(`Quantity for ${product.name} is not valid for its base unit.`, 422);
+  }
+  return quantity;
+}
+
+async function changeCatalog(
+  transaction: PrismaTypes.TransactionClient,
+  draft: { id: string; userId: string },
+  action: VoiceAction,
+  items: StoredItem[],
+  choices: ConfirmChoices,
+): Promise<CreatedRecord> {
+  if (!items.length) throw new VoiceServiceError("Say which product to change.", 422);
+  const messages: VoiceMessage[] = [];
+  const previousPrices: NonNullable<CreatedRecord["previousPrices"]> = [];
+  let firstId = 0;
+  for (const [index, item] of items.entries()) {
+    const choice = choices?.items?.[index];
+    const product = await chosenProduct(transaction, item, choice?.productId ?? item.resolvedProductId);
+    if (product.isSystem) throw new VoiceServiceError("Choose a normal product.", 422);
+    firstId ||= product.id;
+    if (action === "update_price") {
+      const spokenPrice = choice?.unitPrice ?? item.price;
+      if (!spokenPrice) throw new VoiceServiceError(`Enter the new price for ${product.name}.`, 422);
+      const price = money(spokenPrice);
+      checkAmount(price.toFixed(2), "Price");
+      await transaction.product.update({ where: { id: product.id }, data: { price } });
+      previousPrices.push({ productId: product.id, before: product.price.toFixed(2), after: price.toFixed(2) });
+      messages.push({
+        en: `${product.name} price changed from ${product.price.toFixed(2)} to ${price.toFixed(2)}.`,
+        ur: `${product.name} کی قیمت ${plainNumber(product.price)} سے بدل کر ${plainNumber(price)} کر دی۔`,
+      });
+      continue;
+    }
+    if (!product.trackStock) throw new VoiceServiceError(`Stock is not tracked for ${product.name}.`, 422);
+    const quantity = chosenQuantity(item, choice, product, action);
+    const adding = action === "add_stock";
+    const updated = await transaction.product.updateMany({
+      where: { id: product.id, ...(adding ? {} : { stock: { gte: quantity } }) },
+      data: { stock: { increment: adding ? quantity : quantity.negated() } },
+    });
+    if (updated.count !== 1) {
+      throw new VoiceServiceError(`Not enough stock: ${product.name} has only ${plainNumber(product.stock)}.`, 409);
+    }
+    await transaction.stockMovement.create({
+      data: {
+        productId: product.id,
+        userId: draft.userId,
+        type: "ADJUSTMENT",
+        quantity: adding ? quantity : quantity.negated(),
+        reason: adding ? "Voice stock added" : "Voice stock removed",
+        note: choices?.note || null,
+        source: "voice",
+        voiceDraftId: draft.id,
+      },
+    });
+    const { stock } = await transaction.product.findUniqueOrThrow({ where: { id: product.id }, select: { stock: true } });
+    messages.push(adding ? {
+      en: `${plainNumber(quantity)} added to ${product.name}. Stock is now ${plainNumber(stock)}.`,
+      ur: `${product.name} میں ${plainNumber(quantity)} شامل کر دیے۔ اب اسٹاک ${plainNumber(stock)} ہے۔`,
+    } : {
+      en: `${plainNumber(quantity)} removed from ${product.name}. Stock is now ${plainNumber(stock)}.`,
+      ur: `${product.name} سے ${plainNumber(quantity)} کم کر دیے۔ اب اسٹاک ${plainNumber(stock)} ہے۔`,
+    });
+  }
+  return {
+    resultRef: `${action === "update_price" ? "price" : "stock"}:${firstId}`,
+    recordId: firstId,
+    message: { en: messages.map(({ en }) => en).join(" "), ur: messages.map(({ ur }) => ur).join(" ") },
+    ...(previousPrices.length ? { previousPrices } : {}),
+  };
+}
+
 async function createVoiceRecords(
   transaction: PrismaTypes.TransactionClient,
   draft: { id: string; userId: string; action: string },
   payload: z.infer<typeof storedPayloadSchema>,
   choices: ConfirmChoices,
-) {
+): Promise<CreatedRecord> {
   const result = payload.result;
   const action = draft.action as VoiceAction;
+  if (CATALOG_ACTIONS.includes(action)) {
+    return changeCatalog(transaction, draft, action, payload.resolution.items, choices);
+  }
   const amount = choices?.amount?.toFixed(2) ?? (result.amount ? money(result.amount).toFixed(2) : null);
   checkAmount(amount, "Amount");
   const note = choices?.note ?? result.note ?? "";
@@ -347,7 +602,47 @@ async function createVoiceRecords(
       aliases: [],
     });
     const customer = await createCustomer(transaction, input, draft.userId, "voice", draft.id);
-    return { resultRef: `customer:${customer.id}`, recordId: customer.id };
+    return {
+      resultRef: `customer:${customer.id}`,
+      recordId: customer.id,
+      message: { en: `Customer ${customer.name} added.`, ur: `گاہک ${customer.name} شامل کر دیا۔` },
+    };
+  }
+
+  if (action === "add_product") {
+    const product = choices?.product;
+    if (!product) throw new VoiceServiceError("Review the product details before saving.", 422);
+    checkAmount(product.price.toFixed(2), "Price");
+    const normalizedName = normalizeText(product.name);
+    const existing = await transaction.product.findMany({
+      where: { isActive: true, isSystem: false },
+      select: { name: true, aliases: { select: { normalizedAlias: true } } },
+    });
+    if (existing.some((candidate) => normalizeText(candidate.name) === normalizedName ||
+        candidate.aliases.some((alias) => alias.normalizedAlias === normalizedName))) {
+      throw new VoiceServiceError("A product with that name or alias already exists.", 409);
+    }
+    const parsed = productInput.safeParse({
+      sku: `VOICE-${draft.id}`,
+      name: product.name,
+      category: product.category,
+      image: "📦",
+      price: product.price.toFixed(2),
+      costPrice: product.costPrice?.toFixed(2) ?? "0",
+      stock: product.stock.toFixed(3),
+      unit: product.unit,
+      aliases: [],
+    });
+    if (!parsed.success) throw new VoiceServiceError(parsed.error.issues[0]?.message ?? "Check the product details.", 422);
+    const created = await createProduct(transaction, parsed.data);
+    return {
+      resultRef: `product:${created.id}`,
+      recordId: created.id,
+      message: {
+        en: `Product ${created.name} created. Price ${created.price.toFixed(2)}, stock ${plainNumber(created.stock)}.`,
+        ur: `پروڈکٹ ${created.name} بنا دی۔ قیمت ${plainNumber(created.price)}، اسٹاک ${plainNumber(created.stock)}۔`,
+      },
+    };
   }
 
   if (action === "add_expense") {
@@ -367,7 +662,11 @@ async function createVoiceRecords(
       recurring: false,
     });
     const expense = await createExpense(transaction, input, draft.userId, { source: "voice", voiceDraftId: draft.id });
-    return { resultRef: `expense:${expense.id}`, recordId: expense.id };
+    return {
+      resultRef: `expense:${expense.id}`,
+      recordId: expense.id,
+      message: { en: `Expense of ${amount} saved: ${note}.`, ur: `${plainNumber(decimal(amount))} کا خرچہ لکھ دیا۔` },
+    };
   }
 
   if (action === "receive_payment") {
@@ -375,7 +674,11 @@ async function createVoiceRecords(
     if (!amount) throw new VoiceServiceError("Enter the payment amount before saving.", 422);
     const input = customerPaymentInput.parse({ amount, method: "CASH", note });
     const payment = await createCustomerPayment(transaction, customerId, input, draft.userId, "voice", draft.id);
-    return { resultRef: `payment:${payment.id}`, recordId: payment.id };
+    return {
+      resultRef: `payment:${payment.id}`,
+      recordId: payment.id,
+      message: { en: `Payment of ${amount} recorded.`, ur: `${plainNumber(decimal(amount))} کی وصولی لکھ دی۔` },
+    };
   }
 
   if (action !== "add_bill" && action !== "add_credit") {
@@ -390,46 +693,8 @@ async function createVoiceRecords(
 
   for (const [index, item] of payload.resolution.items.entries()) {
     const itemChoice = chosenItems[index];
-    const productId = itemChoice?.productId ?? item.resolvedProductId;
-    if (!productId) throw new VoiceServiceError(`Choose a product for ${item.name}.`, 422);
-    if (!item.candidateProductIds.includes(productId)) {
-      const normalMatch = await transaction.product.findFirst({
-        where: {
-          id: productId,
-          isActive: true,
-          OR: [
-            { name: { equals: item.name } },
-            { aliases: { some: { normalizedAlias: normalizeText(item.name) } } },
-          ],
-        },
-      });
-      if (!normalMatch) throw new VoiceServiceError("Choose a product from the matching options.", 422);
-    }
-    const product = await transaction.product.findFirst({
-      where: { id: productId, isActive: true },
-      include: { aliases: { select: { normalizedAlias: true } } },
-    });
-    if (!product || (product.isSystem && product.sku !== "SYSTEM-QUICK-SALE")) {
-      throw new VoiceServiceError("That product is unavailable for voice sales.", 422);
-    }
-    const requestedUnit = itemChoice?.unit ?? item.inputUnit;
-    const normalizedUnit = normalizeText(requestedUnit);
-    const unitAliases: Record<string, InputUnit> = {
-      kg: "KG", kilogram: "KG", kilograms: "KG", kilo: "KG",
-      gram: "GRAM", grams: "GRAM", g: "GRAM",
-      piece: "PIECE", pieces: "PIECE", pcs: "PIECE", item: "PIECE", items: "PIECE",
-      dozen: "DOZEN", dozens: "DOZEN", doz: "DOZEN",
-      liter: "LITER", litre: "LITER", liters: "LITER", l: "LITER",
-    };
-    const fromUnit = unitAliases[normalizedUnit];
-    if (!fromUnit) throw new VoiceServiceError(`Choose a supported unit for ${item.name}.`, 422);
-    const quantity = normalizeQuantity(itemChoice?.quantity ?? item.quantity, fromUnit, product.unit);
-    if (!isValidBaseQuantity(quantity, product.unit)) {
-      throw new VoiceServiceError(`Quantity for ${product.name} is not valid for its base unit.`, 422);
-    }
-    if (item.needsUnitChoice && !itemChoice?.unit) {
-      throw new VoiceServiceError(`Confirm the unit for ${item.name} before saving.`, 422);
-    }
+    const product = await chosenProduct(transaction, item, itemChoice?.productId ?? item.resolvedProductId);
+    const quantity = chosenQuantity(item, itemChoice, product, action);
     const voicePrice = item.price;
     if (item.needsPriceChoice && !itemChoice?.unitPrice) {
       throw new VoiceServiceError(`Choose the spoken or catalog price for ${item.name}.`, 422);
@@ -441,7 +706,7 @@ async function createVoiceRecords(
         : voicePrice && decimal(voicePrice).eq(product.price)
           ? money(voicePrice)
           : product.price;
-    if (!unitPrice.isPositive() || unitPrice.gt(configuredAmountLimit())) {
+    if (!unitPrice.gt(0) || unitPrice.gt(configuredAmountLimit())) {
       throw new VoiceServiceError(`Price for ${item.name} exceeds the allowed amount.`, 422);
     }
     const productName = quickSaleAmountOnly
@@ -482,7 +747,18 @@ async function createVoiceRecords(
   if (order.total.gt(configuredAmountLimit())) {
     throw new VoiceServiceError("The sale total exceeds the configured voice amount limit.", 422);
   }
-  return { resultRef: `order:${order.id}`, recordId: order.id };
+  const sold = Array.from(lines.values(), (line) => `${plainNumber(line.quantity)} ${line.productName}`).join(", ");
+  return {
+    resultRef: `order:${order.id}`,
+    recordId: order.id,
+    message: action === "add_credit" ? {
+      en: `Credit sale saved: ${sold}. Total ${order.total.toFixed(2)}.`,
+      ur: `ادھار لکھ دیا۔ کل رقم ${plainNumber(order.total)}۔`,
+    } : {
+      en: `Sale saved: ${sold}. Total ${order.total.toFixed(2)}.`,
+      ur: `بل محفوظ ہو گیا۔ کل رقم ${plainNumber(order.total)}۔`,
+    },
+  };
 }
 
 export async function confirmVoiceDraft(
@@ -528,12 +804,19 @@ export async function confirmVoiceDraft(
         data: {
           confirmedAt: new Date(),
           resultRef: created.resultRef,
-          auditData: JSON.stringify({ editedFields: input.choices ?? {} }),
+          auditData: JSON.stringify({
+            editedFields: input.choices ?? {},
+            ...(created.previousPrices ? { previousPrices: created.previousPrices } : {}),
+          }),
         },
       });
-      return { status: "confirmed" as const, resultRef: created.resultRef, recordId: created.recordId };
+      return { status: "confirmed" as const, resultRef: created.resultRef, recordId: created.recordId, message: created.message };
     }, { isolationLevel: "Serializable" });
   } catch (error) {
+    // The order and quantity services report user-facing problems (such as low stock) as plain errors.
+    if (error instanceof RangeError || (error instanceof Error && error.constructor === Error)) {
+      throw new VoiceServiceError(error.message, 409);
+    }
     if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2034") throw error;
     const current = await prisma.voiceDraft.findFirst({ where: { id: existing.id, userId } });
     if (current?.status === "CONFIRMED") {
@@ -567,7 +850,7 @@ export async function getBalanceForVoiceChoice(customerId: string) {
     customerId: customer.id,
     customer: customer.name,
     balance: balance.toFixed(2),
-    balanceLabel: balance.isPositive() ? "Due" : balance.isNegative() ? "Advance" : "Settled",
+    balanceLabel: balanceLabel(balance),
   };
 }
 
@@ -685,6 +968,61 @@ export async function undoVoiceDraft(userId: string, draftId: string) {
         throw new VoiceServiceError("This customer now has transactions and cannot be undone.", 409);
       }
       await transaction.customer.update({ where: { id: customer.id }, data: { archived: true } });
+      return;
+    }
+
+    if (action === "add_product") {
+      const productId = Number(draft.resultRef?.replace("product:", ""));
+      const product = await transaction.product.findUnique({
+        where: { id: productId },
+        include: { _count: { select: { orderItems: true, purchaseItems: true, stockMovements: true } } },
+      });
+      if (!product || product.updatedAt > confirmedAt ||
+          product._count.orderItems || product._count.purchaseItems || product._count.stockMovements) {
+        throw new VoiceServiceError("This product has been used or changed and can no longer be undone.", 409);
+      }
+      await transaction.product.delete({ where: { id: product.id } });
+      return;
+    }
+
+    if (action === "add_stock" || action === "remove_stock") {
+      const movements = await transaction.stockMovement.findMany({ where: { voiceDraftId: draft.id, source: "voice" } });
+      if (!movements.length) throw new VoiceServiceError("This stock change can no longer be undone.", 409);
+      for (const movement of movements) {
+        const reversal = movement.quantity.negated();
+        const updated = await transaction.product.updateMany({
+          where: { id: movement.productId, ...(reversal.isNegative() ? { stock: { gte: movement.quantity } } : {}) },
+          data: { stock: { increment: reversal } },
+        });
+        if (updated.count !== 1) {
+          throw new VoiceServiceError("That stock has already been sold, so it cannot be undone.", 409);
+        }
+        await transaction.stockMovement.create({
+          data: {
+            productId: movement.productId,
+            userId,
+            type: "ADJUSTMENT",
+            quantity: reversal,
+            reason: "Voice stock change undone",
+            source: "voice",
+            voiceDraftId: draft.id,
+          },
+        });
+      }
+      return;
+    }
+
+    if (action === "update_price") {
+      const audit = priceAuditSchema.safeParse(JSON.parse(draft.auditData ?? "{}"));
+      if (!audit.success) throw new VoiceServiceError("This price change can no longer be undone.", 409);
+      // Newest first, in case one command changed the same product twice.
+      for (const change of audit.data.previousPrices.reverse()) {
+        const updated = await transaction.product.updateMany({
+          where: { id: change.productId, price: change.after },
+          data: { price: change.before },
+        });
+        if (updated.count !== 1) throw new VoiceServiceError("This price has changed again and can no longer be undone.", 409);
+      }
       return;
     }
     throw new VoiceServiceError("This read-only voice action has no undo operation.", 409);

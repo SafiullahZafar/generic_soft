@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Mic, MicOff, RotateCcw, Send, X } from "lucide-react";
+import { createSilenceDetector, MAX_RECORDING_MS } from "./silence-detector";
 
 export type VoiceLanguage = "en" | "ur";
 type CandidateProduct = { id: number; name: string; price: string; unit: "KG" | "PIECE" | "LITER"; score: number };
@@ -18,7 +19,9 @@ type DraftItem = {
   needsPriceChoice: boolean;
 };
 type CustomerCandidate = { id: string; name: string; score: number };
+type ProductDraft = { name: string; category: string; price: string; costPrice: string; stock: string; unit: "KG" | "PIECE" | "LITER" };
 type VoiceFields = {
+  product?: (ProductDraft & { categories: string[] }) | null;
   amount?: string | null;
   customer?: string | null;
   customerId?: string | null;
@@ -33,7 +36,9 @@ type VoiceFields = {
   sales?: string;
   orders?: number;
   expenses?: string;
+  stock?: { name: string; stock: string; unit: string }[];
 };
+type SavedReply = { message?: { en: string; ur: string } };
 type VoiceReply = {
   draftId: string | null;
   action: string;
@@ -50,10 +55,14 @@ const translations = {
   en: {
     voice: "Voice",
     recording: "Recording",
-    tapStop: "Tap the mic to stop",
+    tapStop: "I will answer when you stop speaking. Tap the mic to finish now.",
+    productName: "Product name",
+    productCategory: "Category",
+    costPrice: "Cost price",
+    stock: "Opening stock",
+    spokenSaved: "Saved.",
     typeInstead: "Type instead",
     send: "Understand",
-    listening: "Listening…",
     save: "Save record",
     cancel: "Cancel",
     review: "I reviewed the highlighted fields",
@@ -71,8 +80,12 @@ const translations = {
     createCustomer: "Create a new customer",
     name: "Customer name",
     speak: "Speak replies",
+    autoSave: "Save clear commands without asking",
+    emptyStock: "No stock-tracked products yet.",
+    autoIntro: "Say or type it, for example “add 10 chips in stock”. Clear commands are saved at once and can be undone for 2 minutes. If something is unclear, you will be asked first.",
+    working: "Working…",
+    newPrice: "New price",
     language: "Language",
-    saveUndo: "Saved. You can undo this voice record for 2 minutes.",
     undo: "Undo",
     undoConfirm: "Undo this voice record? Stock and ledger changes will be reversed.",
     confirmUndo: "Confirm undo",
@@ -93,10 +106,14 @@ const translations = {
   ur: {
     voice: "آواز",
     recording: "ریکارڈنگ جاری ہے",
-    tapStop: "روکنے کے لیے مائیک دبائیں",
+    tapStop: "آپ کے خاموش ہوتے ہی جواب ملے گا۔ ابھی ختم کرنے کے لیے مائیک دبائیں۔",
+    productName: "پروڈکٹ کا نام",
+    productCategory: "قسم",
+    costPrice: "قیمت خرید",
+    stock: "ابتدائی اسٹاک",
+    spokenSaved: "محفوظ ہو گیا۔",
     typeInstead: "متن لکھیں",
     send: "سمجھیں",
-    listening: "سن رہا ہے…",
     save: "ریکارڈ محفوظ کریں",
     cancel: "منسوخ",
     review: "میں نے نمایاں معلومات چیک کر لی ہیں",
@@ -114,8 +131,12 @@ const translations = {
     createCustomer: "نیا گاہک بنائیں",
     name: "گاہک کا نام",
     speak: "جواب آواز میں سنائیں",
+    autoSave: "واضح حکم بغیر پوچھے محفوظ کریں",
+    emptyStock: "ابھی کوئی اسٹاک والی پروڈکٹ نہیں۔",
+    autoIntro: "بولیں یا لکھیں، مثلاً ”چپس کا اسٹاک دس بڑھا دو“۔ واضح حکم فوراً محفوظ ہو جاتا ہے اور دو منٹ تک واپس ہو سکتا ہے۔ کچھ واضح نہ ہو تو پہلے پوچھا جائے گا۔",
+    working: "کام ہو رہا ہے…",
+    newPrice: "نئی قیمت",
     language: "زبان",
-    saveUndo: "محفوظ ہو گیا۔ دو منٹ تک اسے واپس کیا جا سکتا ہے۔",
     undo: "واپس کریں",
     undoConfirm: "کیا یہ ریکارڈ واپس کرنا ہے؟ اسٹاک اور کھاتے کی تبدیلیاں واپس ہوں گی۔",
     confirmUndo: "واپس کرنے کی تصدیق",
@@ -135,6 +156,13 @@ const translations = {
   },
 } as const;
 
+class RequestError extends Error {
+  constructor(message: string, readonly status: number, readonly spoken: string | null) {
+    super(message);
+    this.name = `Http${status}`;
+  }
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   const body: unknown = await response.json();
@@ -142,11 +170,19 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     const message = typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
       ? body.error
       : `Request failed (${response.status}).`;
-    const error = new Error(message);
-    error.name = `Http${response.status}`;
-    throw error;
+    const spoken = typeof body === "object" && body !== null && "spoken" in body && typeof body.spoken === "string"
+      ? body.spoken
+      : null;
+    throw new RequestError(message, response.status, spoken);
   }
   return body as T;
+}
+
+function productChoice(product: ProductDraft) {
+  return {
+    name: product.name, category: product.category, price: product.price, stock: product.stock || "0", unit: product.unit,
+    ...(product.costPrice.trim() ? { costPrice: product.costPrice } : {}),
+  };
 }
 
 function todayInput() {
@@ -159,11 +195,17 @@ export default function VoiceAssistant({
   onLanguageChange,
   speakReplies,
   onSpeakRepliesChange,
+  autoSave,
+  onAutoSaveChange,
+  onRecordsChanged,
 }: {
   language: VoiceLanguage;
   onLanguageChange: (language: VoiceLanguage) => void;
   speakReplies: boolean;
   onSpeakRepliesChange: (enabled: boolean) => void;
+  autoSave: boolean;
+  onAutoSaveChange: (enabled: boolean) => void;
+  onRecordsChanged: () => void;
 }) {
   const [enabled, setEnabled] = useState(false);
   const [open, setOpen] = useState(false);
@@ -176,6 +218,7 @@ export default function VoiceAssistant({
   const [customerName, setCustomerName] = useState("");
   const [createCustomer, setCreateCustomer] = useState(false);
   const [note, setNote] = useState("");
+  const [product, setProduct] = useState<ProductDraft | null>(null);
   const [date, setDate] = useState(todayInput);
   const [categoryId, setCategoryId] = useState("");
   const [items, setItems] = useState<EditableItem[]>([]);
@@ -183,6 +226,7 @@ export default function VoiceAssistant({
   const [reviewed, setReviewed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [savedNotice, setSavedNotice] = useState("");
   const [speechNotice, setSpeechNotice] = useState("");
   const [undoConfirm, setUndoConfirm] = useState(false);
   const [undoAvailable, setUndoAvailable] = useState(false);
@@ -191,6 +235,10 @@ export default function VoiceAssistant({
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const discardRef = useRef(false);
+  const playerRef = useRef<HTMLAudioElement | null>(null);
+  const speechIdRef = useRef(0);
   const strings = translations[language];
   const direction = language === "ur" ? "rtl" : "ltr";
 
@@ -214,17 +262,58 @@ export default function VoiceAssistant({
   const stopRecording = useCallback(() => {
     if (timerRef.current !== null) window.clearInterval(timerRef.current);
     timerRef.current = null;
+    void audioContextRef.current?.close();
+    audioContextRef.current = null;
     const recorder = recorderRef.current;
     if (recorder && recorder.state !== "inactive") recorder.stop();
   }, []);
 
-  useEffect(() => () => {
-    if (timerRef.current !== null) window.clearInterval(timerRef.current);
-    streamRef.current?.getTracks().forEach((track) => track.stop());
+  const stopSpeaking = useCallback(() => {
+    speechIdRef.current += 1;
+    playerRef.current?.pause();
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
   }, []);
+
+  useEffect(() => () => {
+    discardRef.current = true;
+    stopRecording();
+    stopSpeaking();
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+  }, [stopRecording, stopSpeaking]);
+
+  async function playServerSpeech(textToSpeak: string, speechId: number) {
+    const response = await fetch("/api/voice/speak", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: textToSpeak.slice(0, 200) }),
+    });
+    if (!response.ok) throw new Error("Speech unavailable");
+    const url = URL.createObjectURL(await response.blob());
+    if (speechId !== speechIdRef.current) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    const player = new Audio(url);
+    player.addEventListener("ended", () => URL.revokeObjectURL(url), { once: true });
+    playerRef.current = player;
+    await player.play();
+  }
 
   async function speak(textToSpeak: string) {
     if (!speakReplies || !textToSpeak.trim()) return;
+    stopSpeaking();
+    const speechId = speechIdRef.current;
+    // Confirmation text is always Urdu, whatever the interface language is.
+    const speechLanguage = /[\u0600-\u06FF]/.test(textToSpeak) ? "ur" : "en";
+    if (speechLanguage === "ur") {
+      try {
+        await playServerSpeech(textToSpeak, speechId);
+        setSpeechNotice("");
+        return;
+      } catch {
+        if (speechId !== speechIdRef.current) return;
+      }
+    }
     if (!("speechSynthesis" in window)) {
       setSpeechNotice(strings.speechUnavailable);
       return;
@@ -251,18 +340,22 @@ export default function VoiceAssistant({
         setSpeechNotice(strings.speechUnavailable);
         return;
       }
-      const prefix = language === "ur" ? "ur" : "en";
+      if (speechId !== speechIdRef.current) return;
+      const prefix = speechLanguage;
       const voice = voices.find((candidate) => candidate.lang.toLowerCase().startsWith(prefix))
         ?? voices.find((candidate) => candidate.default)
         ?? voices[0];
       setSpeechNotice(voice.lang.toLowerCase().startsWith(prefix) ? "" : strings.speechFallback);
       const utterance = new SpeechSynthesisUtterance(textToSpeak);
-      utterance.lang = voice.lang || (language === "ur" ? "ur-PK" : "en-US");
+      utterance.lang = voice.lang || (speechLanguage === "ur" ? "ur-PK" : "en-US");
       utterance.voice = voice;
-      utterance.onerror = () => setSpeechNotice(strings.speechUnavailable);
+      utterance.onerror = (event) => {
+        if (event.error !== "canceled" && event.error !== "interrupted") setSpeechNotice(strings.speechUnavailable);
+      };
       synthesis.cancel();
       // Some browsers need a short gap after cancel() before accepting the next utterance.
       await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
+      if (speechId !== speechIdRef.current) return;
       synthesis.speak(utterance);
     } catch {
       setSpeechNotice(strings.speechUnavailable);
@@ -285,6 +378,13 @@ export default function VoiceAssistant({
         ? `${result.fields.customer ?? ""} کا ${label} بیلنس ${result.fields.balance} ہے۔`
         : `${result.fields.customer ?? "Customer"} has a ${label.toLowerCase()} balance of ${result.fields.balance}.`;
     }
+    if (result.readOnly && result.action === "check_stock") {
+      const stock = (result.fields.stock ?? []).slice(0, 5);
+      if (!stock.length) return strings.emptyStock;
+      return stock.map((entry) => language === "ur"
+        ? `${entry.name} کا اسٹاک ${entry.stock} ہے۔`
+        : `${entry.name}: ${entry.stock} in stock.`).join(" ");
+    }
     return result.confirm_text || strings.summary;
   }
 
@@ -293,13 +393,57 @@ export default function VoiceAssistant({
     void speak(getSpokenReply(result));
   }
 
-  function applyReply(result: VoiceReply) {
+  function finishSave(draftId: string, saved: SavedReply) {
+    const message = saved.message?.[language] ?? strings.spokenSaved;
+    setUndoDraftId(draftId);
+    setUndoAvailable(true);
+    setReply(null);
+    setSavedNotice(message);
+    onRecordsChanged();
+    void speak(message);
+  }
+
+  /** Saves a request that needs no review; otherwise, or if saving fails, shows the form. */
+  async function handleReply(result: VoiceReply) {
+    if (!autoSave || !result.draftId || result.needs_review) {
+      applyReply(result);
+      return;
+    }
+    try {
+      const saved = await requestJson<SavedReply>("/api/voice/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ draftId: result.draftId, choices: {
+          ...(result.fields.product ? { product: productChoice(result.fields.product) } : {}),
+          ...(result.action === "add_customer" && result.fields.customer
+            ? { createCustomerName: result.fields.customer } : {}),
+        } }),
+      });
+      finishSave(result.draftId, saved);
+    } catch (failure) {
+      applyReply(result, false);
+      setError(friendlyError(failure));
+      void speak(failure instanceof RequestError && failure.status < 500 ? failure.message : strings.tryAgain);
+    }
+  }
+
+  function showFailure(failure: unknown) {
+    setError(friendlyError(failure));
+    void speak(failure instanceof RequestError && failure.spoken ? failure.spoken : strings.tryAgain);
+  }
+
+  function applyReply(result: VoiceReply, announce = true) {
     setReply(result);
     setAmount(result.fields.amount ?? "");
     setCustomerId(result.action === "add_customer" ? "" : result.fields.customerId ?? "");
     setCustomerName(result.fields.customer ?? "");
     setCreateCustomer(result.action === "add_customer");
     setNote(result.fields.note ?? "");
+    const spokenProduct = result.fields.product;
+    setProduct(spokenProduct ? {
+      name: spokenProduct.name, category: spokenProduct.category, price: spokenProduct.price,
+      costPrice: spokenProduct.costPrice, stock: spokenProduct.stock, unit: spokenProduct.unit,
+    } : null);
     const parsedDate = result.fields.date ? new Date(result.fields.date) : null;
     setDate(parsedDate && Number.isFinite(parsedDate.getTime()) ? parsedDate.toISOString().slice(0, 10) : todayInput());
     setCategoryId(result.fields.category?.id ? String(result.fields.category.id) : "");
@@ -310,7 +454,7 @@ export default function VoiceAssistant({
         productId: item.resolvedProductId ? String(item.resolvedProductId) : "",
         quantity: item.quantity,
         unit: item.inputUnit,
-        unitPrice: item.price ?? selected?.price ?? "",
+        unitPrice: item.price ?? (result.action === "update_price" ? "" : selected?.price) ?? "",
       };
     }));
     setReviewed(!result.needs_review);
@@ -318,22 +462,23 @@ export default function VoiceAssistant({
     setSpeechNotice("");
     // Browser speech is blocked unless it follows a user gesture. Audio submissions
     // complete asynchronously, so queue the spoken answer as soon as the response arrives.
-    speakReply(result);
+    if (announce) speakReply(result);
   }
 
   async function sendText() {
     if (!text.trim() || busy) return;
     setBusy(true);
     setError("");
+    setSavedNotice("");
     try {
-      applyReply(await requestJson<VoiceReply>("/api/voice/command", {
+      await handleReply(await requestJson<VoiceReply>("/api/voice/command", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: text.trim() }),
       }));
       setText("");
     } catch (failure) {
-      setError(friendlyError(failure));
+      showFailure(failure);
     } finally {
       setBusy(false);
     }
@@ -341,8 +486,8 @@ export default function VoiceAssistant({
 
   function friendlyError(failure: unknown) {
     if (failure instanceof DOMException && failure.name === "NotAllowedError") return strings.permission;
+    if (failure instanceof RequestError && failure.spoken && language === "ur") return failure.spoken;
     if (failure instanceof Error && failure.name === "Http503") return `${strings.busy} ${failure.message}`;
-    if (failure instanceof Error && (failure.name === "Http422" || failure.name === "Http415" || failure.name === "Http413")) return `${strings.noSpeech} ${failure.message}`;
     return failure instanceof Error ? failure.message : strings.tryAgain;
   }
 
@@ -360,9 +505,9 @@ export default function VoiceAssistant({
       const form = new FormData();
       form.append("audio", audio);
       form.append("language", "ur");
-      applyReply(await requestJson<VoiceReply>("/api/voice/command", { method: "POST", body: form }));
+      await handleReply(await requestJson<VoiceReply>("/api/voice/command", { method: "POST", body: form }));
     } catch (failure) {
-      setError(friendlyError(failure));
+      showFailure(failure);
     } finally {
       setBusy(false);
     }
@@ -370,12 +515,14 @@ export default function VoiceAssistant({
 
   async function startRecording() {
     setError("");
+    setSavedNotice("");
+    stopSpeaking();
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       setError(strings.unsupported);
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
       streamRef.current = stream;
       const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
         ? "audio/webm;codecs=opus"
@@ -387,14 +534,17 @@ export default function VoiceAssistant({
         setError(strings.unsupported);
         return;
       }
-      const recorder = new MediaRecorder(stream, { mimeType });
+      const recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32_000 });
       recorderRef.current = recorder;
       chunksRef.current = [];
+      discardRef.current = false;
       setSeconds(0);
       recorder.ondataavailable = (event) => {
         if (event.data.size) chunksRef.current.push(event.data);
       };
       recorder.onerror = () => {
+        discardRef.current = true;
+        stopRecording();
         setError(strings.tryAgain);
         setRecording(false);
         stream.getTracks().forEach((track) => track.stop());
@@ -402,17 +552,45 @@ export default function VoiceAssistant({
       recorder.onstop = () => {
         setRecording(false);
         stream.getTracks().forEach((track) => track.stop());
+        if (discardRef.current) return;
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType });
         void sendAudio(blob);
       };
       recorder.start();
       setRecording(true);
+      let startedAt: number | null = null;
+      let measureLevel: (() => number) | null = null;
+      try {
+        const audioContext = new AudioContext();
+        audioContextRef.current = audioContext;
+        const analyser = audioContext.createAnalyser();
+        analyser.fftSize = 2048;
+        audioContext.createMediaStreamSource(stream).connect(analyser);
+        void audioContext.resume();
+        const samples = new Float32Array(analyser.fftSize);
+        measureLevel = () => {
+          analyser.getFloatTimeDomainData(samples);
+          return Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+        };
+      } catch {
+        // Without audio analysis the user can still stop by tapping the mic.
+      }
+      const detect = createSilenceDetector();
       timerRef.current = window.setInterval(() => {
-        setSeconds((current) => {
-          if (current + 1 >= 12) stopRecording();
-          return Math.min(current + 1, 12);
-        });
-      }, 1000);
+        const now = performance.now();
+        startedAt ??= now;
+        setSeconds(Math.floor((now - startedAt) / 1000));
+        const listeningForSpeech = measureLevel && audioContextRef.current?.state === "running";
+        const decision = listeningForSpeech
+          ? detect(measureLevel!(), now)
+          : now - startedAt >= MAX_RECORDING_MS ? "finished" : "listening";
+        if (decision === "listening") return;
+        if (decision === "no-speech") {
+          discardRef.current = true;
+          setError(strings.noSpeech);
+        }
+        stopRecording();
+      }, 50);
     } catch (failure) {
       setError(friendlyError(failure));
     }
@@ -440,6 +618,7 @@ export default function VoiceAssistant({
 
   async function confirm() {
     if (!reply?.draftId || busy) return;
+    stopSpeaking();
     setBusy(true);
     setError("");
     try {
@@ -452,22 +631,20 @@ export default function VoiceAssistant({
         ...(date ? { date: new Date(`${date}T12:00:00`).toISOString() } : {}),
         ...(categoryId ? { categoryId: Number(categoryId) } : {}),
         reviewed,
+        ...(product ? { product: productChoice(product) } : {}),
         ...(items.length ? { items: items.map((item) => ({
           productId: Number(item.productId),
           quantity: item.quantity,
           unit: item.unit,
-          ...(item.unitPrice.trim() ? { unitPrice: item.unitPrice } : {}),
+          ...(item.unitPrice.trim() && !stockAction ? { unitPrice: item.unitPrice } : {}),
         })) } : {}),
       };
-      await requestJson("/api/voice/confirm", {
+      const saved = await requestJson<SavedReply>("/api/voice/confirm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ draftId: reply.draftId, choices }),
       });
-      setUndoDraftId(reply.draftId);
-      setUndoAvailable(true);
-      setReply(null);
-      setError(strings.saveUndo);
+      finishSave(reply.draftId, saved);
     } catch (failure) {
       setError(friendlyError(failure));
     } finally {
@@ -476,6 +653,7 @@ export default function VoiceAssistant({
   }
 
   async function cancelDraft() {
+    stopSpeaking();
     if (!reply?.draftId) {
       setReply(null);
       return;
@@ -507,7 +685,9 @@ export default function VoiceAssistant({
       setUndoAvailable(false);
       setUndoDraftId("");
       setUndoConfirm(false);
-      setError(language === "ur" ? "ریکارڈ واپس کر دیا گیا۔" : "Voice record undone.");
+      setError("");
+      setSavedNotice(language === "ur" ? "ریکارڈ واپس کر دیا گیا۔" : "Voice record undone.");
+      onRecordsChanged();
     } catch (failure) {
       setError(friendlyError(failure));
     } finally {
@@ -519,11 +699,16 @@ export default function VoiceAssistant({
     setItems((current) => current.map((item, currentIndex) => currentIndex === index ? { ...item, ...patch } : item));
   }
 
+  const stockAction = reply?.action === "add_stock" || reply?.action === "remove_stock";
+  const priceAction = reply?.action === "update_price";
   const canSave = Boolean(reply?.draftId) && !busy &&
     (!reply?.needs_review || reviewed) &&
     (reply?.action !== "add_expense" || Boolean(amount.trim() && note.trim() && categoryId)) &&
     (reply?.action !== "receive_payment" || Boolean(amount.trim() && (customerId || createCustomer && customerName.trim()))) &&
     (reply?.action !== "add_credit" || Boolean(customerId || createCustomer && customerName.trim())) &&
+    (reply?.action !== "add_product" || Boolean(product?.name.trim() && product.category.trim() && Number(product.price) > 0)) &&
+    (!stockAction || Boolean(items.length && items.every((item) => item.productId && Number(item.quantity) > 0))) &&
+    (!priceAction || Boolean(items.length && items.every((item) => item.productId && Number(item.unitPrice) > 0))) &&
     (reply?.action !== "add_customer" || Boolean(customerName.trim())) &&
     (!["add_bill", "add_credit"].includes(reply?.action ?? "") ||
       Boolean(items.length && items.every((item) => item.productId && item.quantity && item.unitPrice)));
@@ -536,7 +721,7 @@ export default function VoiceAssistant({
       <Mic size={22} />
     </button>
     {undoAvailable && <button className="voice-undo-toast" type="button" onClick={() => setUndoConfirm(true)}><RotateCcw size={15} />{strings.undo}</button>}
-    {open && <div className="voice-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) setOpen(false); }}>
+    {open && <div className="voice-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy && !recording) setOpen(false); }}>
       <section className={`voice-sheet ${language === "ur" ? "voice-rtl" : ""}`} dir={direction} role="dialog" aria-modal="true" aria-labelledby="voice-title">
         <header className="voice-sheet-header">
           <div><p className="eyebrow">{strings.voice}</p><h2 id="voice-title">{reply ? strings.reviewTitle : strings.voice}</h2></div>
@@ -544,19 +729,20 @@ export default function VoiceAssistant({
         </header>
         {!enabled && <p className="voice-alert" role="status">{strings.disabled}</p>}
         {!reply && <>
-          <p className="voice-intro">{strings.summary}</p>
+          <p className="voice-intro">{autoSave ? strings.autoIntro : strings.summary}</p>
           <button className={`voice-record-button ${recording ? "voice-recording" : ""}`} type="button" disabled={!enabled || busy} aria-label={recording ? strings.tapStop : strings.voice} onClick={() => recording ? stopRecording() : void startRecording()}>
             {recording ? <MicOff size={28} /> : <Mic size={30} />}
           </button>
-          {recording && <div className="voice-recording-status" role="status"><span />{strings.recording} · 00:{String(seconds).padStart(2, "0")} / 00:12<small>{strings.tapStop}</small></div>}
-          {busy && <p className="voice-loading" role="status">{strings.listening}</p>}
+          {recording && <div className="voice-recording-status" role="status"><span />{strings.recording} · 00:{String(seconds).padStart(2, "0")}<small>{strings.tapStop}</small></div>}
+          {busy && <p className="voice-loading" role="status">{strings.working}</p>}
           <div className="voice-settings-row">
             <label>{strings.language}<select value={language} onChange={(event) => onLanguageChange(event.target.value as VoiceLanguage)}><option value="en">English</option><option value="ur">اردو</option></select></label>
             <label className="voice-toggle"><input type="checkbox" checked={speakReplies} onChange={(event) => onSpeakRepliesChange(event.target.checked)} />{strings.speak}</label>
+            <label className="voice-toggle"><input type="checkbox" checked={autoSave} onChange={(event) => onAutoSaveChange(event.target.checked)} />{strings.autoSave}</label>
           </div>
           {speechNotice && <p className="voice-intro" role="status">{speechNotice}</p>}
-          <label className="voice-text-label">{strings.typeInstead}<textarea value={text} onChange={(event) => setText(event.target.value)} maxLength={2000} rows={3} placeholder={language === "ur" ? "اپنی درخواست لکھیں" : "Describe the sale, payment, expense, or customer"} /></label>
-          <button className="button button-accent voice-submit" type="button" disabled={!enabled || !text.trim() || busy} onClick={() => void sendText()}><Send size={17} />{busy ? strings.listening : strings.send}</button>
+          <label className="voice-text-label">{strings.typeInstead}<textarea value={text} onChange={(event) => setText(event.target.value)} maxLength={500} rows={3} placeholder={language === "ur" ? "اپنی درخواست لکھیں" : "add 10 chips in stock · sell 2 chips · chips price 120"} /></label>
+          <button className="button button-accent voice-submit" type="button" disabled={!enabled || !text.trim() || busy} onClick={() => void sendText()}><Send size={17} />{busy ? strings.working : strings.send}</button>
         </>}
         {reply && <>
           <p className="voice-intro">{reply.confirm_text || strings.summary}</p>
@@ -566,17 +752,32 @@ export default function VoiceAssistant({
               ? <><strong>{reply.fields.customer}</strong><b>{reply.fields.balanceLabel}: {reply.fields.balance}</b></>
               : reply.action === "daily_summary"
                 ? <><div><span>{language === "ur" ? "آج کی فروخت" : "Today's sales"}</span><b>{reply.fields.sales}</b></div><div><span>{language === "ur" ? "آرڈرز" : "Orders"}</span><b>{reply.fields.orders}</b></div><div><span>{language === "ur" ? "اخراجات" : "Expenses"}</span><b>{reply.fields.expenses}</b></div></>
-                : null}
+                : reply.action === "check_stock"
+                  ? reply.fields.stock?.length
+                    ? reply.fields.stock.map((entry) => <div key={entry.name}><span>{entry.name}</span><b>{entry.stock} {entry.unit.toLowerCase()}</b></div>)
+                    : <span>{strings.emptyStock}</span>
+                  : null}
             {reply.ambiguities.customer?.length ? <><strong>{strings.candidates}</strong>{reply.ambiguities.customer.map((candidate) => <button key={candidate.id} className="voice-choice-button" type="button" disabled={busy} onClick={() => void chooseReadCustomer(candidate)}>{candidate.name}</button>)}</> : null}
           </div>}
           {!reply.readOnly && <>
-            <div className="voice-summary-grid">
+            {product && <div className="voice-choice-grid">
+              <label>{strings.productName}<input value={product.name} maxLength={160} onChange={(event) => setProduct({ ...product, name: event.target.value })} /></label>
+              <label>{strings.productCategory}<input list="voice-product-categories" value={product.category} maxLength={80} onChange={(event) => setProduct({ ...product, category: event.target.value })} /></label>
+              <datalist id="voice-product-categories">{(reply.fields.product?.categories ?? []).map((name) => <option key={name} value={name} />)}</datalist>
+              <label>{strings.price}<input inputMode="decimal" value={product.price} onChange={(event) => setProduct({ ...product, price: event.target.value })} /></label>
+              <label>{strings.costPrice}<input inputMode="decimal" value={product.costPrice} onChange={(event) => setProduct({ ...product, costPrice: event.target.value })} /></label>
+              <label>{strings.stock}<input inputMode="decimal" value={product.stock} onChange={(event) => setProduct({ ...product, stock: event.target.value })} /></label>
+              <label>{strings.unit}<select value={product.unit} onChange={(event) => setProduct({ ...product, unit: event.target.value as ProductDraft["unit"] })}>
+                <option value="KG">kg</option><option value="PIECE">piece</option><option value="LITER">liter</option>
+              </select></label>
+            </div>}
+            {!product && !stockAction && !priceAction && <div className="voice-summary-grid">
               <span><small>{strings.amount}</small><strong>{reply.action === "receive_payment" || reply.action === "add_expense" || reply.action === "add_customer" || resolvedItems.some((item) => item.name === "Quick sale")
                 ? <input aria-label={strings.amount} inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" />
                 : amount || "—"}</strong></span>
               <span><small>{strings.customer}</small><strong>{customerName || "—"}</strong></span>
               <span><small>{strings.note}</small><strong>{note || "—"}</strong></span>
-            </div>
+            </div>}
             {["add_credit", "receive_payment", "add_customer"].includes(reply.action) || reply.fields.customer ? <div className="voice-customer-choice">
               {reply.fields.customerCandidates?.length ? <div className="voice-candidate-group"><strong>{strings.candidates}</strong>{reply.fields.customerCandidates.map((candidate) => <button key={candidate.id} className={`voice-choice-button ${customerId === candidate.id ? "selected" : ""}`} type="button" onClick={() => { setCustomerId(candidate.id); setCreateCustomer(false); }}>{candidate.name}</button>)}</div> : null}
               {reply.action === "add_customer" || !reply.fields.customerId && !reply.fields.customerCandidates?.length ? <label className="voice-create-customer"><span><input type="checkbox" checked={createCustomer} onChange={(event) => { setCreateCustomer(event.target.checked); if (event.target.checked) setCustomerId(""); }} />{strings.createCustomer}</span><input aria-label={strings.name} value={customerName} onChange={(event) => setCustomerName(event.target.value)} placeholder={strings.name} /></label> : null}
@@ -594,15 +795,15 @@ export default function VoiceAssistant({
               return <fieldset className="voice-item-editor" key={`${item.name}-${index}`}>
                 <legend>{item.name}</legend>
                 <div className="voice-choice-grid">
-                  <label>{strings.product}<select value={items[index]?.productId ?? ""} onChange={(event) => updateItem(index, { productId: event.target.value, unit: item.candidateProducts.find((product) => product.id === Number(event.target.value))?.unit ?? items[index]?.unit ?? "PIECE", unitPrice: item.candidateProducts.find((product) => product.id === Number(event.target.value))?.price ?? "" })}>
+                  <label>{strings.product}<select value={items[index]?.productId ?? ""} onChange={(event) => updateItem(index, { productId: event.target.value, unit: item.candidateProducts.find((product) => product.id === Number(event.target.value))?.unit ?? items[index]?.unit ?? "PIECE", unitPrice: priceAction ? items[index]?.unitPrice ?? "" : item.candidateProducts.some((product) => product.id === Number(event.target.value) && product.name === "Quick sale") ? item.price ?? "" : item.candidateProducts.find((product) => product.id === Number(event.target.value))?.price ?? "" })}>
                     <option value="">{language === "ur" ? "منتخب کریں" : "Choose product"}</option>
                     {item.candidateProducts.map((product) => <option key={product.id} value={product.id}>{product.name} · {product.price} / {product.unit.toLowerCase()}</option>)}
                   </select></label>
-                  <label>{strings.quantity}<input inputMode="decimal" value={items[index]?.quantity ?? ""} onChange={(event) => updateItem(index, { quantity: event.target.value })} /></label>
+                  {!priceAction && <><label>{strings.quantity}<input inputMode="decimal" value={items[index]?.quantity ?? ""} onChange={(event) => updateItem(index, { quantity: event.target.value })} /></label>
                   <label>{strings.unit}<select value={items[index]?.unit ?? ""} onChange={(event) => updateItem(index, { unit: event.target.value })}>
                     <option value="KG">kg</option><option value="GRAM">gram</option><option value="PIECE">piece</option><option value="DOZEN">dozen</option><option value="LITER">liter</option>
-                  </select></label>
-                  <label>{strings.price}<input inputMode="decimal" value={items[index]?.unitPrice ?? ""} onChange={(event) => updateItem(index, { unitPrice: event.target.value })} /></label>
+                  </select></label></>}
+                  {!stockAction && <label>{priceAction ? strings.newPrice : strings.price}<input inputMode="decimal" value={items[index]?.unitPrice ?? ""} onChange={(event) => updateItem(index, { unitPrice: event.target.value })} /></label>}
                 </div>
                 {item.needsPriceChoice && candidate && <div className="voice-price-options">
                   <span>{language === "ur" ? "بولی گئی قیمت" : "Spoken"}: {item.price} · {language === "ur" ? "فہرست کی قیمت" : "Catalog"}: {candidate.price}</span>
@@ -616,10 +817,11 @@ export default function VoiceAssistant({
           {reply.readOnly && <button className="button button-outline voice-submit" type="button" onClick={() => setReply(null)}>{strings.cancel}</button>}
           {!reply.readOnly && <div className="voice-actions">
             <button className="button button-danger" type="button" disabled={busy} onClick={() => void cancelDraft()}>{strings.cancel}</button>
-            <button className="button button-accent" type="button" aria-label={strings.confirmLabel} disabled={!canSave} onClick={() => void confirm()}><Check size={18} />{busy ? strings.listening : strings.save}</button>
+            <button className="button button-accent" type="button" aria-label={strings.confirmLabel} disabled={!canSave} onClick={() => void confirm()}><Check size={18} />{busy ? strings.working : strings.save}</button>
           </div>}
         </>}
         {speechNotice && reply && <p className="voice-intro" role="status">{speechNotice}</p>}
+        {savedNotice && !reply && <p className="voice-saved" role="status"><Check size={16} />{savedNotice}</p>}
         {error && <p className="voice-alert" role="alert">{error}</p>}
       </section>
     </div>}

@@ -1,7 +1,7 @@
 import { requireRole } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { errorResponse, productInput } from "@/lib/validation";
-import { aliasRows } from "@/server/services/aliases";
+import { createProduct } from "@/server/services/product-service";
 
 export async function GET(request: Request) {
   const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
@@ -27,25 +27,7 @@ export async function POST(request: Request) {
   if (authorization.error) return authorization.error;
   try {
     const input = productInput.parse(await request.json());
-    const product = await prisma.$transaction(async (transaction) => {
-      const category = await transaction.category.upsert({ where: { name: input.category }, create: { name: input.category }, update: {} });
-      return transaction.product.create({
-        data: {
-          sku: input.sku,
-          name: input.name,
-          description: input.description,
-          image: input.image,
-          price: input.price,
-          costPrice: input.costPrice,
-          stock: input.stock,
-          reorderLevel: input.reorderLevel,
-          unit: input.unit,
-          categoryId: category.id,
-          aliases: { create: aliasRows(input.aliases) },
-        },
-        include: { category: true, aliases: true },
-      });
-    });
+    const product = await prisma.$transaction((transaction) => createProduct(transaction, input));
     return Response.json({ product }, { status: 201 });
   } catch (error) {
     return errorResponse(error);

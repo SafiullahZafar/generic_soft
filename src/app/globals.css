@@ -831,6 +831,7 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .voice-text-label textarea, .voice-field textarea { min-height: 70px; resize: vertical; }
 .voice-submit { min-height: 46px; width: 100%; }
 .voice-alert { background: #fff1ef; border: 1px solid #f1d5d1; border-radius: 9px; color: #9c3028; font-size: 11px; line-height: 1.55; margin: 14px 0 0; padding: 11px 13px; }
+.voice-saved { align-items: center; background: #edf7ee; border: 1px solid #cfe6d2; border-radius: 9px; color: #23602d; display: flex; font-size: 13px; gap: 8px; line-height: 1.5; margin: 14px 0 0; padding: 11px 13px; }
 .voice-summary-grid { display: grid; gap: 9px; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 16px 0; }
 .voice-summary-grid > span { background: #fff; border: 1px solid #e9eae5; border-radius: 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 11px; }
 .voice-summary-grid small { color: #888a83; font-size: 10px; }

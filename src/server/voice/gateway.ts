@@ -132,11 +132,32 @@ async function postVoiceBrain(path: "understand" | "voice", body: BodyInit, cont
   }
 }
 
-export function understandText(text: string) {
-  return postVoiceBrain("understand", JSON.stringify({ text }), "application/json");
+export async function synthesizeSpeech(text: string) {
+  const config = getVoiceConfig();
+  let response: Response;
+  try {
+    response = await fetch(`${config.url}/speak`, {
+      method: "POST",
+      headers: {
+        "X-Internal-Key": config.key,
+        "X-Client-Id": config.clientId,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (response.ok) return await response.arrayBuffer();
+  } catch {
+    throw new VoiceGatewayError("Spoken replies are temporarily unavailable.", 503);
+  }
+  throw new VoiceGatewayError("Spoken replies are temporarily unavailable.", 503);
 }
 
-export function understandAudio(audio: File) {
+export function understandText(text: string, products: string[] = []) {
+  return postVoiceBrain("understand", JSON.stringify({ text, products }), "application/json");
+}
+
+export function understandAudio(audio: File, products: string[] = []) {
   const form = new FormData();
   const extension = audio.type.toLowerCase().includes("webm") ? "webm"
     : audio.type.toLowerCase().includes("ogg") ? "ogg"
@@ -146,5 +167,6 @@ export function understandAudio(audio: File) {
             : "wav";
   form.append("audio", audio, `recording.${extension}`);
   form.append("language", "ur");
+  form.append("products", JSON.stringify(products));
   return postVoiceBrain("voice", form);
 }

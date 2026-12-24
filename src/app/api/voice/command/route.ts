@@ -1,7 +1,7 @@
 import { requireRole } from "@/lib/auth";
 import { voiceCommandTextSchema, voiceBrainResponseSchema } from "@/lib/validation";
 import { understandAudio, understandText, voiceAudioByteLimit, VoiceGatewayError } from "@/server/voice/gateway";
-import { createVoiceCommand, enforceVoiceRateLimit, VoiceServiceError } from "@/server/voice/service";
+import { createVoiceCommand, enforceVoiceRateLimit, getVoiceProductNames, VoiceServiceError, VoiceUnclearError } from "@/server/voice/service";
 import { ZodError } from "zod";
 
 const allowedAudioTypes = new Map([
@@ -18,6 +18,9 @@ const allowedAudioTypes = new Map([
 ]);
 
 function responseError(error: unknown) {
+  if (error instanceof VoiceUnclearError) {
+    return Response.json({ error: error.message, spoken: error.spoken, transcript: error.transcript }, { status: error.status });
+  }
   if (error instanceof VoiceGatewayError || error instanceof VoiceServiceError) {
     return Response.json({ error: error.message }, { status: error.status });
   }
@@ -48,7 +51,7 @@ export async function POST(request: Request) {
         throw new VoiceServiceError("Enter a request before sending it.", 400);
       }
       const { text } = voiceCommandTextSchema.parse(body);
-      response = await understandText(text);
+      response = await understandText(text, await getVoiceProductNames());
     } else if (contentType.includes("multipart/form-data")) {
       const contentLength = Number(request.headers.get("content-length"));
       const maximumBytes = voiceAudioByteLimit();
@@ -73,7 +76,7 @@ export async function POST(request: Request) {
       const safeFile = new File([audio], `recording.${allowedAudioTypes.get(audioType)}`, {
         type: audioType,
       });
-      response = await understandAudio(safeFile);
+      response = await understandAudio(safeFile, await getVoiceProductNames());
     } else {
       throw new VoiceServiceError("Send text as JSON or audio as multipart form data.", 415);
     }

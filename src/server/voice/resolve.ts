@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { normalizeText } from "@/server/services/normalize-text";
 import { money } from "@/lib/decimal-math";
+import { phoneticKey, usesDifferentScript } from "@/server/voice/phonetic";
 import { voiceBrainResponseSchema } from "@/lib/validation";
 import type { z } from "zod";
 
@@ -27,6 +28,22 @@ function similarity(left: string, right: string) {
     }
   }
   return 1 - previous[b.length] / Math.max(a.length, b.length);
+}
+
+function nameScore(spoken: string, name: string) {
+  if (spoken === name) return 1;
+  const spelling = similarity(spoken, name);
+  // "chips" for "Lays Chips": worth offering, not certain enough to pick alone.
+  const words = name.split(" ");
+  const closest = spoken.split(" ").map((said) => Math.max(...words.map((word) => similarity(said, word))));
+  const contained = spoken.length > 2 && Math.min(...closest) >= 0.7 ? Math.min(...closest) * 0.8 : 0;
+  if (!usesDifferentScript(spoken, name)) return Math.max(spelling, contained);
+  const spokenKey = phoneticKey(spoken);
+  const nameKey = phoneticKey(name);
+  if (!spokenKey || !nameKey) return spelling;
+  // Two-letter outlines such as "cheeni"/"China" match too easily to decide without the user.
+  if (spokenKey === nameKey) return spokenKey.replaceAll(" ", "").length >= 3 ? 0.95 : 0.8;
+  return Math.max(spelling, similarity(spokenKey, nameKey) * 0.8);
 }
 
 function choose<T extends Ranked>(ranked: T[]) {
@@ -57,7 +74,7 @@ export async function resolveCustomer(reader: EntityReader, input: string) {
     return {
       id: customer.id,
       name: customer.name,
-      score: names.reduce((best, name) => Math.max(best, name === normalized ? 1 : similarity(normalized, name)), 0),
+      score: names.reduce((best, name) => Math.max(best, nameScore(normalized, name)), 0),
     };
   }).filter((candidate) => candidate.score >= 0.5);
   return choose(ranked);
@@ -74,7 +91,7 @@ export async function resolveProduct(reader: EntityReader, input: string, price?
     return {
       id: product.id,
       name: product.name,
-      score: names.reduce((best, name) => Math.max(best, name === normalized ? 1 : similarity(normalized, name)), 0),
+      score: names.reduce((best, name) => Math.max(best, nameScore(normalized, name)), 0),
       price: product.price.toFixed(2),
       unit: product.unit,
     };
@@ -121,23 +138,25 @@ export async function resolveVoiceEntities(reader: EntityReader, result: VoiceRe
   const category = result.action === "add_expense"
     ? await resolveExpenseCategory(reader, result.note)
     : null;
-  const quickSale = await reader.product.findFirst({
+  const isNewProduct = result.action === "add_product";
+  const isSale = result.action === "add_bill" || result.action === "add_credit";
+  const quickSale = !isSale ? null : await reader.product.findFirst({
     where: { isSystem: true, sku: "SYSTEM-QUICK-SALE", isActive: true },
   });
 
-  const items = await Promise.all(result.items.map(async (item) => {
+  const items = await Promise.all((isNewProduct ? [] : result.items).map(async (item) => {
     const product = await resolveProduct(reader, item.name, item.price);
-    const inputUnit = normalizeInputUnit(item.unit);
     const resolved = product.resolved;
     const productUnit = resolved?.unit ?? null;
+    const inputUnit = item.unit ? normalizeInputUnit(item.unit) : productUnit ?? "PIECE";
     const compatible = inputUnit !== null && productUnit !== null &&
       ((inputUnit === "KG" || inputUnit === "GRAM") && productUnit === "KG" ||
         (inputUnit === "PIECE" || inputUnit === "DOZEN") && productUnit === "PIECE" ||
         inputUnit === productUnit);
     return {
       name: item.name,
-      quantity: item.quantity,
-      inputUnit: inputUnit ?? item.unit,
+      quantity: item.quantity ?? "1",
+      inputUnit: inputUnit ?? item.unit ?? "PIECE",
       price: product.price ?? null,
       resolvedProductId: resolved?.id ?? null,
       candidateProductIds: [
@@ -162,10 +181,10 @@ export async function resolveVoiceEntities(reader: EntityReader, result: VoiceRe
       ],
       needsProductChoice: !resolved,
       needsUnitChoice: Boolean(resolved && !compatible),
-      needsPriceChoice: product.priceMismatch,
+      needsPriceChoice: isSale && product.priceMismatch,
     };
   }));
-  if ((result.action === "add_bill" || result.action === "add_credit") && result.items.length === 0 && quickSale) {
+  if (isSale && result.items.length === 0 && quickSale) {
     items.push({
       name: "Quick sale",
       quantity: "1",

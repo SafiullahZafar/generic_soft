@@ -101,6 +101,11 @@ const voiceActionSchema = z.enum([
   "add_credit",
   "receive_payment",
   "add_customer",
+  "add_product",
+  "add_stock",
+  "remove_stock",
+  "update_price",
+  "check_stock",
   "check_balance",
   "daily_summary",
   "unknown",
@@ -114,9 +119,10 @@ export const voiceBrainResponseSchema = z.object({
     customer: z.string().trim().max(160).nullable().optional(),
     items: z.array(z.object({
       name: z.string().trim().min(1).max(160),
-      quantity: decimalString,
-      unit: z.string().trim().min(1).max(24).default("piece"),
+      quantity: decimalString.nullable().optional(),
+      unit: z.string().trim().min(1).max(24).nullable().optional(),
       price: decimalString.nullable().optional(),
+      cost_price: decimalString.nullable().optional(),
     })).max(100).default([]),
     note: z.string().trim().max(500).nullable().optional(),
     date: z.string().max(80).nullable().optional(),
@@ -126,12 +132,16 @@ export const voiceBrainResponseSchema = z.object({
     confirm_text: z.string().trim().max(1000).default("Please review and confirm."),
   }),
   transcript: z.string().max(2000).optional(),
-  stt_provider: z.string().max(120).optional(),
-  llm_provider: z.string().max(120).optional(),
+  stt_provider: z.string().max(120).nullable().optional(),
+  llm_provider: z.string().max(120).nullable().optional(),
 });
 
 export const voiceCommandTextSchema = z.object({
-  text: z.string().trim().min(1).max(2000),
+  text: z.string().trim().min(1).max(500),
+});
+
+export const voiceSpeakInputSchema = z.object({
+  text: z.string().trim().min(1).max(200),
 });
 
 export const voiceDraftIdSchema = z.object({
@@ -153,9 +163,17 @@ export const voiceConfirmInputSchema = z.object({
     date: z.string().datetime().optional(),
     categoryId: z.coerce.number().int().positive().optional(),
     reviewed: z.boolean().optional(),
+    product: z.object({
+      name: z.string().trim().min(1).max(160),
+      category: z.string().trim().min(1).max(80),
+      price: boundedMoneyInput,
+      costPrice: boundedMoneyInput.optional(),
+      stock: boundedQuantityInput,
+      unit: z.enum(["KG", "PIECE", "LITER"]),
+    }).optional(),
     items: z.array(z.object({
       productId: z.coerce.number().int().positive(),
-      quantity: boundedQuantityInput.refine((value) => value.isPositive() && value.lte(1000), "Quantity must be positive and no greater than 1000."),
+      quantity: boundedQuantityInput.refine((value) => value.gt(0) && value.lte(10000), "Quantity must be positive and no greater than 10000."),
       unit: z.string().trim().min(1).max(24).optional(),
       unitPrice: boundedMoneyInput.optional(),
     })).max(100).optional(),

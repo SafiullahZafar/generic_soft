@@ -246,12 +246,16 @@ function getVoiceLanguagePreference(): VoiceLanguage {
 function getSpeakRepliesPreference() {
   return window.localStorage.getItem("pos-speak-voice-replies") === "true";
 }
+function getAutoSavePreference() {
+  return window.localStorage.getItem("pos-voice-auto-save") !== "false";
+}
 function saveVoicePreference(key: string, value: string) {
   window.localStorage.setItem(key, value);
   window.dispatchEvent(new Event(voicePreferenceEvent));
 }
 function getDefaultVoiceLanguage(): VoiceLanguage { return "en"; }
 function getDefaultSpeakReplies() { return false; }
+function getDefaultAutoSave() { return true; }
 
 const rolePages: Record<AppRole, Page[]> = {
   ADMIN: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Categories", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports", "Settings", "Users"],
@@ -490,8 +494,12 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [profileName, setProfileName] = useState("");
   const voiceLanguage = useSyncExternalStore(subscribeVoicePreferences, getVoiceLanguagePreference, getDefaultVoiceLanguage);
   const speakVoiceReplies = useSyncExternalStore(subscribeVoicePreferences, getSpeakRepliesPreference, getDefaultSpeakReplies);
+  const autoSaveVoice = useSyncExternalStore(subscribeVoicePreferences, getAutoSavePreference, getDefaultAutoSave);
   const setVoiceLanguage = useCallback((language: VoiceLanguage) => {
     saveVoicePreference("pos-voice-language", language);
+  }, []);
+  const setAutoSaveVoice = useCallback((enabled: boolean) => {
+    saveVoicePreference("pos-voice-auto-save", String(enabled));
   }, []);
   const setSpeakVoiceReplies = useCallback((enabled: boolean) => {
     saveVoicePreference("pos-speak-voice-replies", String(enabled));
@@ -1300,6 +1308,35 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     setInventoryMovements(body.movements.map(fromApiMovement));
   }
 
+  async function refreshAfterVoiceChange() {
+    try {
+      const isCashier = databaseRole === "CASHIER";
+      const [productBody, customerBody, categoryBody, orderBody] = await Promise.all([
+        apiRequest<{ products: ApiProduct[] }>("/api/products"),
+        apiRequest<{ customers: ApiCustomer[] }>("/api/customers?limit=100"),
+        apiRequest<{ categories: ApiCategory[] }>("/api/categories"),
+        apiRequest<{ orders: ApiOrder[]; totalCount: number }>(`/api/orders?limit=10&page=${ordersPage}`),
+        loadDashboardData(chartPeriod),
+      ]);
+      setProducts(productBody.products.map(fromApiProduct));
+      setCustomers(customerBody.customers);
+      setProductCategories(categoryBody.categories.map((item) => ({
+        id: item.id, name: item.name, productCount: item._count.products,
+      })));
+      setOrders(orderBody.orders.map(fromApiOrder));
+      setOrdersTotalCount(orderBody.totalCount);
+      if (!isCashier) {
+        const [expenseBody] = await Promise.all([
+          apiRequest<{ expenses: ApiExpense[] }>("/api/expenses"),
+          refreshInventoryData(),
+        ]);
+        setExpenses(expenseBody.expenses.map(fromApiExpense));
+      }
+    } catch (error) {
+      addNotice(error instanceof Error ? error.message : "Saved, but the page could not refresh.");
+    }
+  }
+
   async function refreshPurchasingData() {
     const [purchaseBody, supplierBody] = await Promise.all([
       apiRequest<{ purchases: ApiPurchase[] }>("/api/purchases"),
@@ -2028,6 +2065,9 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         onLanguageChange={setVoiceLanguage}
         speakReplies={speakVoiceReplies}
         onSpeakRepliesChange={setSpeakVoiceReplies}
+        autoSave={autoSaveVoice}
+        onAutoSaveChange={setAutoSaveVoice}
+        onRecordsChanged={() => void refreshAfterVoiceChange()}
       />
       {notice && <div className="toast"><span className="toast-check"><Check size={14} /></span>{notice}<button onClick={() => setNotice("")} aria-label="Dismiss"><X size={15} /></button></div>}
 

@@ -4,17 +4,17 @@ import { randomUUID } from "node:crypto";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { voiceBrainResponseSchema, voiceConfirmInputSchema } from "../../src/lib/validation";
-import { createVoiceCommand, confirmVoiceDraft, undoVoiceDraft } from "../../src/server/voice/service";
+import { createVoiceCommand, confirmVoiceDraft, getVoiceProductNames, undoVoiceDraft } from "../../src/server/voice/service";
 import { understandAudio, understandText } from "../../src/server/voice/gateway";
 
 const prisma = new PrismaClient();
 type BrainPayload = {
   provider: string;
   result: {
-    action: "add_bill" | "add_expense" | "add_credit" | "receive_payment" | "add_customer" | "check_balance" | "daily_summary";
+    action: "add_bill" | "add_expense" | "add_credit" | "receive_payment" | "add_customer" | "add_product" | "add_stock" | "remove_stock" | "update_price" | "check_stock" | "unknown" | "check_balance" | "daily_summary";
     amount?: string | null;
     customer?: string | null;
-    items?: { name: string; quantity: string; unit: string; price?: string | null }[];
+    items?: { name: string; quantity: string | null; unit: string | null; price?: string | null; cost_price?: string | null }[];
     note?: string | null;
     date?: string | null;
     confidence?: number;
@@ -334,6 +334,123 @@ describe("voice gateway contract and records", () => {
     expect((await prisma.voiceDraft.findUniqueOrThrow({ where: { id: draft.draftId! } })).status).toBe("PENDING");
     expect(await prisma.order.count({ where: { voiceDraftId: draft.draftId } })).toBe(0);
     expect((await prisma.product.findUniqueOrThrow({ where: { id: fixture.productId } })).stock.toFixed(3)).toBe("10.000");
+  });
+
+  it("creates a reviewed product, blocks duplicates and cashiers, and allows one undo", async () => {
+    const fixture = await createFixture();
+    const name = `چینی ${randomUUID().slice(0, 6)}`;
+    const payload = responseFor("add_product", { items: [{ name, quantity: "20", unit: "kg", price: "150", cost_price: "120" }] });
+    await expect(getDraft(fixture, payload, "CASHIER")).rejects.toMatchObject({ status: 403 });
+
+    const draft = await getDraft(fixture, payload);
+    expect(draft.needs_review).toBe(false);
+    expect((draft.fields as { product: unknown }).product).toMatchObject({ name, price: "150", costPrice: "120", stock: "20", unit: "KG" });
+    const product = { name, category: "General", price: "150", costPrice: "120", stock: "20", unit: "KG" };
+    await confirm(fixture, draft.draftId!, { product });
+    const saved = await prisma.product.findFirstOrThrow({ where: { name } });
+    expect([saved.price.toFixed(2), saved.stock.toFixed(3), saved.unit]).toEqual(["150.00", "20.000", "KG"]);
+
+    const duplicate = await getDraft(fixture, payload);
+    await expect(confirm(fixture, duplicate.draftId!, { product })).rejects.toMatchObject({ status: 409 });
+
+    await undoVoiceDraft(fixture.userId, draft.draftId!);
+    expect(await prisma.product.count({ where: { name } })).toBe(0);
+  });
+
+  it("adds and removes stock directly from a clear command, with an audit trail and undo", async () => {
+    const fixture = await createFixture();
+    const { name } = await prisma.product.findUniqueOrThrow({ where: { id: fixture.productId } });
+    const stock = async () => (await prisma.product.findUniqueOrThrow({ where: { id: fixture.productId } })).stock.toFixed(3);
+    const add = responseFor("add_stock", { items: [{ name, quantity: "10", unit: null }] });
+    await expect(getDraft(fixture, add, "CASHIER")).rejects.toMatchObject({ status: 403 });
+
+    const added = await getDraft(fixture, add);
+    expect(added.needs_review).toBe(false);
+    const results = await Promise.all([confirm(fixture, added.draftId!), confirm(fixture, added.draftId!)]);
+    expect(results.map((result) => result.status).sort()).toEqual(["already_confirmed", "confirmed"]);
+    expect(results.find((result) => "message" in result)).toMatchObject({ message: { en: `10 added to ${name}. Stock is now 20.` } });
+    expect(await stock()).toBe("20.000");
+    expect(await prisma.stockMovement.findFirstOrThrow({ where: { voiceDraftId: added.draftId } }))
+      .toMatchObject({ type: "ADJUSTMENT", source: "voice", userId: fixture.userId });
+
+    const removed = await getDraft(fixture, responseFor("remove_stock", { items: [{ name, quantity: "15", unit: "piece" }] }));
+    await confirm(fixture, removed.draftId!);
+    expect(await stock()).toBe("5.000");
+    await expect(undoVoiceDraft(fixture.userId, added.draftId!)).rejects.toMatchObject({ status: 409 });
+    await undoVoiceDraft(fixture.userId, removed.draftId!);
+    await undoVoiceDraft(fixture.userId, added.draftId!);
+    expect(await stock()).toBe("10.000");
+
+    const tooMany = await getDraft(fixture, responseFor("remove_stock", { items: [{ name, quantity: "11", unit: "piece" }] }));
+    await expect(confirm(fixture, tooMany.draftId!)).rejects.toMatchObject({ status: 409 });
+    const noQuantity = await getDraft(fixture, responseFor("add_stock", { items: [{ name, quantity: null, unit: null }] }));
+    expect(noQuantity.needs_review).toBe(true);
+    await expect(confirm(fixture, noQuantity.draftId!)).rejects.toMatchObject({ status: 422 });
+    expect(await stock()).toBe("10.000");
+  });
+
+  it("changes a price, restores it on undo, and answers stock questions", async () => {
+    const fixture = await createFixture();
+    const { name } = await prisma.product.findUniqueOrThrow({ where: { id: fixture.productId } });
+    const price = async () => (await prisma.product.findUniqueOrThrow({ where: { id: fixture.productId } })).price.toFixed(2);
+    const draft = await getDraft(fixture, responseFor("update_price", { items: [{ name, quantity: null, unit: null, price: "120" }] }));
+    expect(draft.needs_review).toBe(false);
+    await confirm(fixture, draft.draftId!);
+    expect(await price()).toBe("120.00");
+    await undoVoiceDraft(fixture.userId, draft.draftId!);
+    expect(await price()).toBe("3.00");
+
+    const answer = await getDraft(fixture, responseFor("check_stock", { items: [{ name, quantity: null, unit: null }] }), "CASHIER");
+    expect(answer).toMatchObject({ readOnly: true, fields: { stock: [{ name, stock: "10", unit: "PIECE" }] } });
+  });
+
+  it("matches an Urdu spelling to an English product and explains unknown products and requests", async () => {
+    const fixture = await createFixture();
+    await prisma.product.update({ where: { id: fixture.productId }, data: { name: "Zinger Burger" } });
+    const draft = await getDraft(fixture, responseFor("add_stock", { items: [{ name: "زنگر برگر", quantity: "10", unit: null }] }));
+    expect(draft.needs_review).toBe(false);
+    expect((draft.fields as { items: unknown[] }).items[0]).toMatchObject({ resolvedProductId: fixture.productId });
+
+    await expect(getDraft(fixture, responseFor("add_stock", { items: [{ name: "Xylophone", quantity: "1", unit: null }] })))
+      .rejects.toMatchObject({ status: 422, message: expect.stringContaining('no product called "Xylophone"') });
+    await expect(getDraft(fixture, responseFor("unknown", { confirm_text: "کیا کرنا ہے؟" })))
+      .rejects.toMatchObject({ status: 422, spoken: "کیا کرنا ہے؟" });
+    expect(await getVoiceProductNames()).toContain("Zinger Burger");
+  });
+
+  it("asks for review when quantity or unit was not spoken", async () => {
+    const fixture = await createFixture();
+    const { name } = await prisma.product.findUniqueOrThrow({ where: { id: fixture.productId } });
+    const draft = await getDraft(fixture, responseFor("add_bill", { items: [{ name, quantity: null, unit: null, price: null }] }));
+    expect(draft.needs_review).toBe(true);
+    expect((draft.fields as { items: unknown[] }).items[0]).toMatchObject({ quantity: "1", inputUnit: "PIECE", needsUnitChoice: false });
+  });
+
+  it("accepts a noise response without an LLM provider and reports it as unclear speech", async () => {
+    const fixture = await createFixture();
+    const parsed = voiceBrainResponseSchema.parse({ result: { action: "unknown" }, transcript: "", stt_provider: "groq", llm_provider: null });
+    await expect(createVoiceCommand(fixture.userId, "ADMIN", parsed)).rejects.toMatchObject({ status: 422 });
+  });
+
+  it("explains low stock instead of returning a server error", async () => {
+    const fixture = await createFixture();
+    const { name } = await prisma.product.findUniqueOrThrow({ where: { id: fixture.productId } });
+    const draft = await getDraft(fixture, responseFor("add_bill", { items: [{ name, quantity: "50", unit: "piece" }] }));
+    await expect(confirm(fixture, draft.draftId!)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("Not enough stock") });
+  });
+
+  it("creates the hidden Quick sale product when missing and resolves a spoken yesterday", async () => {
+    const fixture = await createFixture();
+    await prisma.product.delete({ where: { id: fixture.quickSaleId } });
+    const bill = await getDraft(fixture, responseFor("add_bill", { amount: "500" }));
+    await confirm(fixture, bill.draftId!, { reviewed: true, amount: "500" });
+    expect((await prisma.order.findFirstOrThrow({ where: { voiceDraftId: bill.draftId } })).subtotal.toFixed(2)).toBe("500.00");
+    fixture.quickSaleId = (await prisma.product.findUniqueOrThrow({ where: { sku: "SYSTEM-QUICK-SALE" } })).id;
+
+    const expense = await getDraft(fixture, responseFor("add_expense", { amount: "10", note: "tea", date: "yesterday" }));
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    expect(new Date((expense.fields as { date: string }).date).toDateString()).toBe(yesterday.toDateString());
   });
 
   it("creates expense and customer records with opening ledger source metadata", async () => {

@@ -1,6 +1,6 @@
 import { requireRole } from "@/lib/auth";
 import { errorResponse, voiceReadChoiceSchema } from "@/lib/validation";
-import { enforceVoiceRateLimit, getBalanceForVoiceChoice, VoiceServiceError } from "@/server/voice/service";
+import { getBalanceForVoiceChoice, VoiceServiceError } from "@/server/voice/service";
 
 export async function POST(request: Request) {
   const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
@@ -8,7 +8,6 @@ export async function POST(request: Request) {
   const startedAt = Date.now();
   let status = 500;
   try {
-    await enforceVoiceRateLimit(authorization.session.userId);
     const input = voiceReadChoiceSchema.parse(await request.json());
     const result = await getBalanceForVoiceChoice(input.customerId);
     status = 200;
