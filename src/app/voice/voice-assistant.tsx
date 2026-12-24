@@ -256,11 +256,13 @@ export default function VoiceAssistant({
         ?? voices.find((candidate) => candidate.default)
         ?? voices[0];
       setSpeechNotice(voice.lang.toLowerCase().startsWith(prefix) ? "" : strings.speechFallback);
-      synthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(textToSpeak);
-      utterance.lang = language === "ur" ? "ur-PK" : "en-US";
+      utterance.lang = voice.lang || (language === "ur" ? "ur-PK" : "en-US");
       utterance.voice = voice;
       utterance.onerror = () => setSpeechNotice(strings.speechUnavailable);
+      synthesis.cancel();
+      // Some browsers need a short gap after cancel() before accepting the next utterance.
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 50));
       synthesis.speak(utterance);
     } catch {
       setSpeechNotice(strings.speechUnavailable);
@@ -314,6 +316,8 @@ export default function VoiceAssistant({
     setReviewed(!result.needs_review);
     setError("");
     setSpeechNotice("");
+    // Browser speech is blocked unless it follows a user gesture. Audio submissions
+    // complete asynchronously, so queue the spoken answer as soon as the response arrives.
     speakReply(result);
   }
 
