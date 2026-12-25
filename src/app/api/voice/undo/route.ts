@@ -1,4 +1,5 @@
 import { requireRole } from "@/lib/auth";
+import { voiceErrorResponse } from "@/server/voice/error-response";
 import { errorResponse, voiceDraftIdSchema } from "@/lib/validation";
 import { undoVoiceDraft, VoiceServiceError } from "@/server/voice/service";
 
@@ -14,7 +15,7 @@ export async function POST(request: Request) {
     return Response.json({ status: "undone" });
   } catch (error) {
     const response = error instanceof VoiceServiceError
-      ? Response.json({ error: error.message }, { status: error.status })
+      ? voiceErrorResponse(error)
       : errorResponse(error);
     status = response.status;
     return response;

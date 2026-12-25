@@ -62,6 +62,21 @@ function choose<T extends Ranked>(ranked: T[]) {
   };
 }
 
+type Named = { name: string; aliases?: string[] };
+
+/** How well the closest of these names fits what was said, from 0 to 1. */
+export function matchScore(spoken: string, row: Named) {
+  const normalized = normalizeText(spoken);
+  if (!normalized) return 0;
+  return Math.max(...[row.name, ...(row.aliases ?? [])].map((name) => nameScore(normalized, normalizeText(name))));
+}
+
+/** Finds the one record that was meant; `resolved` is null when that is not certain. */
+export function matchName<T extends Named & { id: string | number }>(spoken: string | null | undefined, rows: T[]) {
+  const ranked = rows.map((row) => ({ ...row, score: matchScore(spoken ?? "", row) })).filter((row) => row.score >= 0.5);
+  return choose(ranked);
+}
+
 export async function resolveCustomer(reader: EntityReader, input: string) {
   const normalized = normalizeText(input);
   if (!normalized) return { resolved: null, candidates: [] as Ranked[] };
@@ -126,6 +141,7 @@ export function normalizeInputUnit(value: string) {
   if (["kg", "kilo", "kilogram", "kilograms", "کلو", "کلوگرام"].includes(normalized)) return "KG";
   if (["g", "gram", "grams", "گرم", "گرام"].includes(normalized)) return "GRAM";
   if (["l", "liter", "litre", "liters", "لیٹر", "لیتر"].includes(normalized)) return "LITER";
+  if (["ml", "milliliter", "millilitre", "ملی لیٹر"].includes(normalized)) return "ML";
   if (["piece", "pieces", "pcs", "item", "items", "عدد", "پیس"].includes(normalized)) return "PIECE";
   if (["dozen", "dozens", "doz", "درجن"].includes(normalized)) return "DOZEN";
   return null;
@@ -152,6 +168,7 @@ export async function resolveVoiceEntities(reader: EntityReader, result: VoiceRe
     const compatible = inputUnit !== null && productUnit !== null &&
       ((inputUnit === "KG" || inputUnit === "GRAM") && productUnit === "KG" ||
         (inputUnit === "PIECE" || inputUnit === "DOZEN") && productUnit === "PIECE" ||
+        inputUnit === "ML" && productUnit === "LITER" ||
         inputUnit === productUnit);
     return {
       name: item.name,

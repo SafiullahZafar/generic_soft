@@ -3,7 +3,7 @@
 import { FormEvent, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import type { AppRole, Feature } from "@/lib/access";
-import { ShopField } from "./dialogs";
+import { BusinessTypeField, ShopField } from "./dialogs";
 import { LimitField, problemText, request, type Account, type Shop } from "./shared";
 
 /** One account on a page of its own: details, command limits and access. */
@@ -19,6 +19,7 @@ export default function ManageAccount({ account, shops, onBack, onActivity, onSa
   const [password, setPassword] = useState("");
   const [role, setRole] = useState(account.role);
   const [shopId, setShopId] = useState(account.shopId);
+  const [businessType, setBusinessType] = useState(account.businessType);
   const [isActive, setIsActive] = useState(account.isActive);
   const [features, setFeatures] = useState<Feature[]>(account.features ?? account.roleFeatures);
   // Undefined until changed, so a user keeps following the general limit unless given one of their own.
@@ -36,6 +37,7 @@ export default function ManageAccount({ account, shops, onBack, onActivity, onSa
     try {
       await request(`/api/control/accounts/${account.id}`, "PATCH", {
         name,
+        businessType,
         voiceLimit,
         textLimit,
         ...(account.isDemo ? {} : { email, shopId, ...(password ? { password } : {}) }),
@@ -48,7 +50,7 @@ export default function ManageAccount({ account, shops, onBack, onActivity, onSa
       });
       onSaved();
       // The super admin now looks at another shop, so everything on screen must be loaded again.
-      if (account.isSuperAdmin && shopId !== account.shopId) window.location.reload();
+      if (account.isSuperAdmin && (shopId !== account.shopId || businessType !== account.businessType)) window.location.reload();
     } catch (error) {
       setProblem(problemText(error));
       setSaving(false);
@@ -74,11 +76,16 @@ export default function ManageAccount({ account, shops, onBack, onActivity, onSa
           {!account.isSuperAdmin && <label>Role<select value={role} onChange={(event) => setRole(event.target.value as AppRole)}>
             <option value="ADMIN">Admin</option><option value="MANAGER">Manager</option><option value="CASHIER">Cashier</option>
           </select></label>}
-          <ShopField shops={shops} value={shopId} onChange={setShopId} />
+          <ShopField shops={shops} value={shopId} onChange={(id) => {
+            setShopId(id);
+            setBusinessType((current) => shops.find((shop) => shop.id === id)?.businessType ?? current);
+          }} />
           {shopId !== account.shopId && <p className="modal-label">{account.isSuperAdmin
             ? "You will see that shop's data on every page."
             : "They will be signed out and then see only that shop. Records they already made stay in the old shop."}</p>}
         </>}
+        <BusinessTypeField value={businessType} onChange={setBusinessType} />
+        {businessType !== account.businessType && shopId === account.shopId && <p className="modal-label">Everyone in this shop gets the new pages at once. Nothing they saved is removed.</p>}
         {!account.isSuperAdmin && <label className="checkbox-field"><input type="checkbox" checked={isActive} onChange={(event) => setIsActive(event.target.checked)} />Can sign in</label>}
       </section>
       <div className="control-column">

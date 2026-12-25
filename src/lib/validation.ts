@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
+import { UserError } from "./user-error";
+import { voiceFormValuesSchema } from "./voice-form";
 
 const decimalString = z.union([
   z.string().trim().min(1),
@@ -33,6 +35,57 @@ export const productInput = z.object({
   if (product.unit === "PIECE" && (!product.stock.isInteger() || !product.reorderLevel.isInteger())) {
     context.addIssue({ code: "custom", path: ["stock"], message: "Piece stock and reorder levels must be whole numbers." });
   }
+});
+
+const materialQuantity = decimalString
+  .pipe(z.string().regex(/^\d+(?:\.\d{1,4})?$/, "Use no more than 4 decimals."))
+  .transform((value) => new Prisma.Decimal(value))
+  .refine((value) => value.lte("99999999"), "Quantity is too large.");
+const positiveMaterialQuantity = materialQuantity.refine((value) => value.gt(0), "Quantity must be greater than zero.");
+
+export const materialInput = z.object({
+  name: z.string().trim().min(1).max(160),
+  unit: z.enum(["KG", "PIECE", "LITER"]),
+  reorderLevel: materialQuantity.default(new Prisma.Decimal(0)),
+  /** What is in the kitchen already, and what was paid for it. */
+  quantity: materialQuantity.optional(),
+  total: boundedMoneyInput.optional(),
+}).refine((input) => !input.quantity?.gt(0) || input.total?.gt(0), { path: ["total"], message: "Enter what you paid for it." });
+
+export const materialUpdateInput = z.object({ name: z.string().trim().min(1).max(160), reorderLevel: materialQuantity });
+
+export const materialBuyInput = z.object({
+  date: z.coerce.date(),
+  note: z.string().trim().max(300).optional(),
+  items: z.array(z.object({
+    materialId: z.number().int().positive(),
+    quantity: positiveMaterialQuantity,
+    total: boundedMoneyInput.refine((value) => value.gt(0), "Enter what you paid."),
+  })).min(1).max(100),
+}).refine((input) => new Set(input.items.map((item) => item.materialId)).size === input.items.length, {
+  path: ["items"], message: "Each raw material may only appear once.",
+});
+
+export const materialEntryInput = z.object({
+  /** WASTE: the amount thrown away. COUNT: the amount that is really there. */
+  type: z.enum(["WASTE", "COUNT"]),
+  quantity: materialQuantity,
+  note: z.string().trim().max(300).optional(),
+});
+
+export const dishInput = z.object({
+  name: z.string().trim().min(1).max(160),
+  category: z.string().trim().min(1).max(80),
+  price: boundedMoneyInput.refine((value) => value.gt(0), "Price must be greater than zero."),
+  makes: boundedQuantityInput.refine((value) => value.gt(0), "Enter how many the recipe makes."),
+  ingredients: z.array(z.object({ materialId: z.number().int().positive(), quantity: positiveMaterialQuantity })).min(1).max(60),
+}).refine((input) => new Set(input.ingredients.map((item) => item.materialId)).size === input.ingredients.length, {
+  path: ["ingredients"], message: "Each raw material may only appear once.",
+});
+
+export const photoDataUrlPattern = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/;
+export const productPhotoInput = z.object({
+  photo: z.string().max(400_000, "The photo is too large.").regex(photoDataUrlPattern, "Choose a PNG, JPEG or WebP photo."),
 });
 
 export const productCategoryInput = z.object({
@@ -109,6 +162,19 @@ const voiceActionSchema = z.enum([
   "check_balance",
   "daily_summary",
   "print_bill",
+  "buy",
+  "set_stock",
+  "add_recipe",
+  "add_material",
+  "refund_bill",
+  "add_supplier",
+  "pay_supplier",
+  "receive_purchase",
+  "add_category",
+  "delete",
+  "change",
+  "report",
+  "open_page",
   "unknown",
 ]);
 
@@ -123,7 +189,15 @@ export const voiceStepSchema = z.object({
     unit: z.string().trim().min(1).max(24).nullable().optional(),
     price: decimalString.nullable().optional(),
     cost_price: decimalString.nullable().optional(),
+    total: decimalString.nullable().optional(),
   })).max(100).default([]),
+  name: z.string().trim().max(200).nullable().optional(),
+  kind: z.string().trim().max(200).nullable().optional(),
+  field: z.string().trim().max(200).nullable().optional(),
+  value: z.string().trim().max(200).nullable().optional(),
+  count: decimalString.nullable().optional(),
+  discount: z.string().trim().max(200).nullable().optional(),
+  payment: z.enum(["card", "credit"]).nullable().optional(),
   note: z.string().trim().max(500).nullable().optional(),
   date: z.string().max(80).nullable().optional(),
   language: z.string().max(16).optional(),
@@ -173,6 +247,8 @@ export const voiceConfirmInputSchema = z.object({
     date: z.string().datetime().optional(),
     categoryId: z.coerce.number().int().positive().optional(),
     reviewed: z.boolean().optional(),
+    discount: z.string().trim().max(20).optional(),
+    form: voiceFormValuesSchema.optional(),
     product: z.object({
       name: z.string().trim().min(1).max(160),
       category: z.string().trim().min(1).max(80),
@@ -217,7 +293,7 @@ export const purchaseInput = z.object({
   amountPaid: boundedMoneyInput.default(new Prisma.Decimal(0)),
   paymentMethod: z.enum(["CASH", "CARD"]).optional(),
 }).superRefine((input, context) => {
-  if (input.amountPaid.isPositive() && !input.paymentMethod) {
+  if (input.amountPaid.gt(0) && !input.paymentMethod) {
     context.addIssue({ code: "custom", path: ["paymentMethod"], message: "Choose how the initial payment was made." });
   }
   if (new Set(input.items.map((item) => item.productId)).size !== input.items.length) {
@@ -273,6 +349,7 @@ export function errorResponse(error: unknown) {
   if (error instanceof z.ZodError) {
     return Response.json({ error: "Invalid input.", details: error.flatten() }, { status: 400 });
   }
+  if (error instanceof UserError) return Response.json({ error: error.message }, { status: error.status });
   if (typeof error === "object" && error !== null && "code" in error) {
     const code = error.code;
     if (code === "P2002") return Response.json({ error: "A record with that unique value already exists." }, { status: 409 });

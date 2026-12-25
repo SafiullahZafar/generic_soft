@@ -1,5 +1,6 @@
 import { requireRole } from "@/lib/auth";
 import { errorResponse, productInput } from "@/lib/validation";
+import { presentProduct, recipeInclude } from "@/server/services/material-service";
 import { createProduct } from "@/server/services/product-service";
 
 export async function GET(request: Request) {
@@ -16,10 +17,10 @@ export async function GET(request: Request) {
       ...(search ? { name: { contains: search } } : {}),
       ...(category ? { category: { name: category } } : {}),
     },
-    include: { category: true, aliases: true },
+    include: { category: true, aliases: true, ...recipeInclude },
     orderBy: { name: "asc" },
   });
-  return Response.json({ products });
+  return Response.json({ products: products.map(presentProduct) });
 }
 
 export async function POST(request: Request) {

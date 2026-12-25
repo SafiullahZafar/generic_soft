@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { calculateOrderTotals, quantity } from "@/lib/decimal-math";
+import { UserError } from "@/lib/user-error";
+import { dishCost, recipeInclude, takeMaterials } from "@/server/services/material-service";
 import type { saleInput } from "@/lib/validation";
 import type { z } from "zod";
 
@@ -17,6 +19,7 @@ export async function createOrder(
   const source = options.source ?? "pos";
   const products = await transaction.product.findMany({
     where: { id: { in: input.items.map((item) => item.productId) }, isActive: true },
+    include: recipeInclude,
   });
   if (products.length !== input.items.length) throw new Error("One or more products are unavailable.");
 
@@ -88,13 +91,19 @@ export async function createOrder(
             productName: options.lineOverrides?.get(item.productId)?.productName ?? product.name,
             quantity: item.quantity,
             unitPrice: options.lineOverrides?.get(item.productId)?.unitPrice ?? product.price,
-            costPrice: product.costPrice,
+            costPrice: product.madeToOrder ? dishCost(product) : product.costPrice,
+            madeToOrder: product.madeToOrder,
           };
         }),
       },
     },
     include: { items: true, user: { select: { name: true } }, customer: { select: { id: true, name: true } } },
   });
+
+  await takeMaterials(transaction, order.id, userId, input.items.flatMap((item) => {
+    const dish = productMap.get(item.productId)!;
+    return dish.madeToOrder ? [{ dish, quantity: item.quantity }] : [];
+  }));
 
   if (input.paymentMethod === "CREDIT" && customer) {
     await transaction.ledgerEntry.create({
@@ -111,4 +120,40 @@ export async function createOrder(
   }
 
   return order;
+}
+
+/** Gives the money back: ready goods return to stock, a credit sale is taken off the customer's account. */
+export async function refundOrder(transaction: Prisma.TransactionClient, id: string, userId: string) {
+  const existing = await transaction.order.findUnique({ where: { id }, include: { items: { include: { product: true } } } });
+  if (!existing) throw new UserError("Order not found.");
+  if (existing.status !== "COMPLETED") throw new UserError("Only completed orders can be refunded.");
+  const updated = await transaction.order.updateMany({ where: { id, status: "COMPLETED" }, data: { status: "REFUNDED", refundedAt: new Date() } });
+  if (updated.count !== 1) throw new UserError("Order status changed. Refresh and try again.");
+  for (const item of existing.items) {
+    if (!item.product.trackStock) continue;
+    await transaction.product.update({ where: { id: item.productId }, data: { stock: { increment: item.quantity } } });
+    await transaction.stockMovement.create({
+      data: {
+        productId: item.productId,
+        userId,
+        type: "REFUND",
+        quantity: item.quantity,
+        reason: "Refund",
+        note: `Refund for ${existing.orderNumber}`,
+      },
+    });
+  }
+  if (existing.paymentMethod === "CREDIT" && existing.customerId) {
+    await transaction.ledgerEntry.create({
+      data: {
+        customerId: existing.customerId,
+        type: "REFUND",
+        amount: existing.paidAmount.minus(existing.total),
+        orderId: existing.id,
+        source: existing.source,
+        createdById: userId,
+      },
+    });
+  }
+  return transaction.order.findUniqueOrThrow({ where: { id }, include: { items: true } });
 }

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { presentProduct, recipeInclude, returnMaterials } from "@/server/services/material-service";
 import { Prisma, type Prisma as PrismaTypes, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import {
@@ -20,6 +21,12 @@ import { isValidBaseQuantity, normalizeQuantity, type InputUnit } from "@/server
 import { normalizeText } from "@/server/services/normalize-text";
 import { normalizeInputUnit, resolveVoiceEntities } from "@/server/voice/resolve";
 import { voiceAmountLimit, VoiceGatewayError } from "@/server/voice/gateway";
+import { answerQuestion, findPage } from "@/server/voice/answers";
+import {
+  FORM_ACTIONS, materialStock, prepareVoiceForm, saveVoiceForm, splitStockStep, undoStockMovements, undoVoiceForm, type VoiceShop,
+} from "@/server/voice/shop-actions";
+import { UserError } from "@/lib/user-error";
+import { voiceFormSchema } from "@/lib/voice-form";
 import { allowedFeatures, type AppRole, type Feature } from "@/lib/access";
 import { prisma as allShops } from "@/lib/prisma";
 import { shopDb } from "@/lib/shop-db";
@@ -64,6 +71,7 @@ const storedPayloadSchema = z.object({
     quickSaleProductId: z.number().int().positive().nullable(),
   }),
   needsReview: z.boolean(),
+  form: voiceFormSchema.nullable().default(null),
 });
 
 type StoredItem = z.infer<typeof storedPayloadSchema>["resolution"]["items"][number];
@@ -93,6 +101,8 @@ type CreatedRecord = {
   recordId: string | number;
   message: VoiceMessage;
   previousPrices?: { productId: number; before: string; after: string }[];
+  undo?: unknown;
+  canUndo?: boolean;
 };
 
 const STOCK_ACTIONS: VoiceAction[] = ["add_stock", "remove_stock"];
@@ -116,6 +126,7 @@ const actionFeature: Partial<Record<VoiceAction, Feature>> = {
 };
 const CASHIER_ACTIONS: VoiceAction[] = [
   "add_bill", "add_credit", "receive_payment", "check_balance", "check_stock", "daily_summary", "print_bill",
+  "report", "open_page",
 ];
 
 /** The user's own shop, and which parts of the software they may use. */
@@ -124,7 +135,18 @@ async function voiceUser(userId: string) {
     where: { id: userId },
     select: { shopId: true, role: true, isSuperAdmin: true, isDemo: true, features: true },
   });
-  return { prisma: shopDb(user.shopId), features: allowedFeatures(user) };
+  const prisma = shopDb(user.shopId);
+  const settings = await prisma.storeSettings.findFirst({ select: { businessType: true } });
+  const features = allowedFeatures(user);
+  const kitchen = settings?.businessType === "KITCHEN";
+  const shop: VoiceShop = { db: prisma, userId, role: user.role, features, kitchen, checkAmount };
+  return { prisma, features, shop };
+}
+
+/** A problem of the shared services, told the way voice tells it. */
+function asVoiceError(error: unknown, transcript?: string) {
+  if (!(error instanceof UserError)) return error;
+  return error.spoken ? new VoiceUnclearError(error.message, error.spoken, transcript, error.status) : new VoiceServiceError(error.message, error.status);
 }
 
 function assertActionAllowed(role: AppRole, features: Feature[], action: VoiceAction) {
@@ -140,6 +162,14 @@ function checkAmount(value: string | null | undefined, field: string) {
   if (!amount.gt(0) || amount.gt(configuredAmountLimit())) {
     throw new VoiceServiceError(`${field} must be greater than zero and within the configured voice amount limit.`, 422);
   }
+}
+
+/** "10%" or "50" as money off this subtotal; null when it cannot be read. */
+function discountAmount(value: string | null | undefined, subtotal: Prisma.Decimal) {
+  if (!value) return new Prisma.Decimal(0);
+  const [, digits, percent] = /^(\d+(?:\.\d+)?)\s*(%|percent|فیصد)?$/i.exec(value.trim()) ?? [];
+  if (!digits) return null;
+  return money(percent ? subtotal.mul(digits).div(100) : digits);
 }
 
 function resolveSpokenDay(value: string | null | undefined) {
@@ -205,6 +235,7 @@ function buildNeedsReview(result: CommandResult, resolution: Awaited<ReturnType<
     (CATALOG_ACTIONS.includes(result.action) && !result.items.length) ||
     (result.action === "update_price" && result.items.some((item) => !item.price)) ||
     (result.confidence !== undefined && result.confidence < 0.7) ||
+    discountAmount(result.discount, new Prisma.Decimal(0)) === null ||
     resolution.customer.needsChoice ||
     (result.action === "add_expense" && Boolean(resolution.category?.ambiguous || !resolution.category?.id)) ||
     resolution.items.some((item) => item.needsProductChoice || item.needsUnitChoice || item.needsPriceChoice) ||
@@ -224,20 +255,25 @@ function plainNumber(value: Prisma.Decimal) {
   return value.toDecimalPlaces(3).toString();
 }
 
-/** Active product names, sent with each command so misspelled or Urdu names map to real products. */
+/** Names of products and raw materials, sent with each command so misspelled or Urdu names map to real ones. */
 export async function getVoiceProductNames(userId: string) {
-  const { prisma } = await voiceUser(userId);
-  const products = await prisma.product.findMany({
-    where: { isActive: true, isSystem: false },
-    orderBy: { updatedAt: "desc" },
-    take: 200,
-    select: { name: true },
-  });
-  return products.map((product) => product.name);
+  const { prisma, shop } = await voiceUser(userId);
+  const [products, materials] = await Promise.all([
+    prisma.product.findMany({
+      where: { isActive: true, isSystem: false },
+      orderBy: { updatedAt: "desc" },
+      take: shop.kitchen ? 100 : 200,
+      select: { name: true },
+    }),
+    shop.kitchen
+      ? prisma.material.findMany({ where: { isActive: true }, orderBy: { updatedAt: "desc" }, take: 100, select: { name: true } })
+      : [],
+  ]);
+  return [...new Set([...products, ...materials].map(({ name }) => name))];
 }
 
 function readOnlyResponse(
-  action: "check_balance" | "daily_summary" | "check_stock" | "print_bill",
+  action: "check_balance" | "daily_summary" | "check_stock" | "print_bill" | "report" | "open_page",
   transcript: string | undefined,
   data: Record<string, unknown>,
 ) {
@@ -255,19 +291,72 @@ function readOnlyResponse(
   };
 }
 
-export async function createVoiceCommand(
-  userId: string,
-  role: AppRole,
-  rawResponse: unknown,
-) {
+const NOTHING_RESOLVED = {
+  customer: { resolvedId: null, candidates: [], needsChoice: false }, category: null, items: [], quickSaleProductId: null,
+};
+
+/** Actions that are checked in a form built by the server, and questions about the business. */
+async function prepareShopAction(shop: VoiceShop, spoken: CommandResult, result: CommandResult, transcript: string | undefined) {
+  if (result.action === "open_page") return readOnlyResponse("open_page", transcript, { page: findPage(shop, result.name ?? result.note) });
+  // The period of a report ("week") is not a day.
+  if (result.action === "report") return readOnlyResponse("report", transcript, { answer: await answerQuestion(shop, spoken) });
+  checkAmount(result.amount, "Amount");
+  const { form, needsReview } = await prepareVoiceForm(shop, result);
+  const payload = storedPayloadSchema.parse({ result, resolution: NOTHING_RESOLVED, needsReview, form });
+  const draft = await shop.db.voiceDraft.create({
+    data: {
+      userId: shop.userId,
+      action: result.action,
+      payload: JSON.stringify(payload),
+      status: "PENDING",
+      expiresAt: new Date(Date.now() + 5 * 60_000),
+    },
+  });
+  return {
+    draftId: draft.id,
+    action: result.action,
+    fields: { form },
+    confirm_text: form.title.en,
+    needs_review: needsReview,
+    ambiguities: {},
+    transcript,
+  };
+}
+
+export async function createVoiceCommand(userId: string, role: AppRole, rawResponse: unknown) {
   const response = voiceBrainResponseSchema.parse(rawResponse);
+  try {
+    return await prepareCommand(userId, role, response);
+  } catch (error) {
+    throw asVoiceError(error, response.transcript);
+  }
+}
+
+async function prepareCommand(userId: string, role: AppRole, response: z.infer<typeof voiceBrainResponseSchema>) {
   const result = { ...response.result, date: resolveSpokenDay(response.result.date) };
-  const { prisma, features } = await voiceUser(userId);
+  if (result.action === "add_bill" && result.payment === "credit") result.action = "add_credit";
+  // A cashier may see today's sales, not the other reports.
+  if (role === "CASHIER" && result.action === "report" && result.kind === "sales") result.action = "daily_summary";
+  const { prisma, features, shop } = await voiceUser(userId);
   assertActionAllowed(role, features, result.action);
+  if (result.action === "report" || result.action === "open_page" || FORM_ACTIONS.includes(result.action)) {
+    return prepareShopAction(shop, response.result, result, response.transcript);
+  }
+  if (shop.kitchen && STOCK_ACTIONS.includes(result.action) && result.items.length) {
+    const { materials, products } = await splitStockStep(shop, result);
+    if (materials.length) {
+      const rest = products.length ? [{ ...response.result, items: products }] : [];
+      // Raw materials come in by buying them, because their price decides what a dish costs.
+      const action = result.action === "add_stock" ? "buy" : result.action;
+      return { ...await prepareShopAction(shop, response.result, { ...result, action, items: materials }, response.transcript), nextSteps: rest };
+    }
+  }
   if (result.action === "unknown") {
     const heard = response.transcript?.trim();
     throw new VoiceUnclearError(
-      `${heard ? `I heard "${heard}", but` : "I"} couldn't tell what to do. Say the action and the product, for example "add 10 chips in stock" or "sell 2 chips".`,
+      `${heard ? `I heard "${heard}", but` : "I"} couldn't tell what to do. Say the action and the name, for example ${shop.kitchen
+        ? '"make a recipe burger with 150 gram chicken and 1 bun, price 450", "bought 10 kg chicken for 6500" or "sell 2 burger"'
+        : '"add 10 chips in stock", "sell 2 chips" or "bought 24 cola for 1200"'}.`,
       result.confirm_text,
       heard,
     );
@@ -285,7 +374,8 @@ export async function createVoiceCommand(
 
   if (result.action === "add_bill" || result.action === "add_credit") await ensureQuickSaleProduct(prisma);
   const resolution = await resolveVoiceEntities(prisma, result);
-  if (CATALOG_ACTIONS.includes(result.action) || result.action === "check_stock") {
+  const materials = shop.kitchen && result.action === "check_stock" ? await materialStock(shop, result.items) : [];
+  if (CATALOG_ACTIONS.includes(result.action) || result.action === "check_stock" && !materials.length) {
     if (!result.items.length && result.action !== "check_stock") {
       throw new VoiceUnclearError("Which product? Say its name too.", "کون سی پروڈکٹ؟ نام بھی بولیں۔", response.transcript);
     }
@@ -320,14 +410,17 @@ export async function createVoiceCommand(
   }
   if (result.action === "check_stock") {
     const productIds = resolution.items.flatMap((item) => item.candidateProductIds);
-    const products = await prisma.product.findMany({
-      where: { isActive: true, isSystem: false, trackStock: true, ...(productIds.length ? { id: { in: productIds } } : {}) },
+    const products = result.items.length && !productIds.length ? [] : await prisma.product.findMany({
+      where: { isActive: true, isSystem: false, ...(productIds.length ? { id: { in: productIds } } : { trackStock: true }) },
       orderBy: { stock: "asc" },
       take: 10,
-      select: { name: true, stock: true, unit: true },
+      include: recipeInclude,
     });
     return readOnlyResponse("check_stock", response.transcript, {
-      stock: products.map((product) => ({ name: product.name, stock: plainNumber(product.stock), unit: product.unit })),
+      stock: [
+        ...materials,
+        ...products.map(presentProduct).map((product) => ({ name: product.name, stock: plainNumber(product.stock), unit: product.unit })),
+      ],
     });
   }
   if (result.action === "daily_summary") {
@@ -392,6 +485,8 @@ export async function createVoiceCommand(
       items: resolution.items,
       note: result.note ?? null,
       date: result.date ?? null,
+      discount: result.discount ?? null,
+      phone: result.value ?? null,
       category: resolution.category,
       categoryCandidates: resolution.category?.candidates ?? [],
       product,
@@ -514,6 +609,7 @@ async function changeCatalog(
   action: VoiceAction,
   items: StoredItem[],
   choices: ConfirmChoices,
+  lossReason: string | null,
 ): Promise<CreatedRecord> {
   if (!items.length) throw new VoiceServiceError("Say which product to change.", 422);
   const messages: VoiceMessage[] = [];
@@ -537,7 +633,11 @@ async function changeCatalog(
       });
       continue;
     }
-    if (!product.trackStock) throw new VoiceServiceError(`Stock is not tracked for ${product.name}.`, 422);
+    if (!product.trackStock) {
+      throw new VoiceServiceError(product.madeToOrder
+        ? `${product.name} is cooked from raw materials and has no stock of its own. Change the stock of its raw materials instead.`
+        : `Stock is not tracked for ${product.name}.`, 422);
+    }
     const quantity = chosenQuantity(item, choice, product, action);
     const adding = action === "add_stock";
     const updated = await transaction.product.updateMany({
@@ -553,7 +653,9 @@ async function changeCatalog(
         userId: draft.userId,
         type: "ADJUSTMENT",
         quantity: adding ? quantity : quantity.negated(),
-        reason: adding ? "Voice stock added" : "Voice stock removed",
+        // Damaged, expired and lost goods are a loss in the profit reports.
+        reason: adding ? "Voice stock added" : lossReason ?? "Voice stock removed",
+        unitCost: product.costPrice,
         note: choices?.note || null,
         source: "voice",
         voiceDraftId: draft.id,
@@ -581,11 +683,17 @@ async function createVoiceRecords(
   draft: { id: string; userId: string; action: string },
   payload: z.infer<typeof storedPayloadSchema>,
   choices: ConfirmChoices,
+  shop: VoiceShop,
 ): Promise<CreatedRecord> {
   const result = payload.result;
   const action = draft.action as VoiceAction;
+  if (payload.form) {
+    const saved = await saveVoiceForm({ ...shop, db: transaction }, draft, payload.form, choices?.form);
+    return { ...saved, canUndo: Boolean(saved.undo) };
+  }
   if (CATALOG_ACTIONS.includes(action)) {
-    return changeCatalog(transaction, draft, action, payload.resolution.items, choices);
+    const lossReason = ["DAMAGED", "EXPIRED", "LOST"].find((reason) => reason === result.kind) ?? null;
+    return changeCatalog(transaction, draft, action, payload.resolution.items, choices, lossReason);
   }
   const amount = choices?.amount?.toFixed(2) ?? (result.amount ? money(result.amount).toFixed(2) : null);
   checkAmount(amount, "Amount");
@@ -606,6 +714,7 @@ async function createVoiceRecords(
     if (choices?.customerId) throw new VoiceServiceError("Choose create new customer or select an existing customer.", 422);
     const input = customerCreateInput.parse({
       name,
+      phone: result.value?.slice(0, 40) ?? null,
       openingBalance: amount ?? "0",
       aliases: [],
     });
@@ -734,11 +843,14 @@ async function createVoiceRecords(
   if (action === "add_credit" && !customerId) {
     throw new VoiceServiceError("Choose a customer before saving a credit sale.", 422);
   }
+  const subtotal = Array.from(lines.values()).reduce((sum, line) => sum.plus(money(line.unitPrice.mul(line.quantity))), new Prisma.Decimal(0));
+  const discount = discountAmount(choices?.discount ?? result.discount, subtotal);
+  if (!discount) throw new VoiceServiceError("Enter the discount as an amount such as 50, or as a percentage such as 10%.", 422);
   const sale = saleInput.parse({
-    paymentMethod: action === "add_credit" ? "CREDIT" : "CASH",
+    paymentMethod: action === "add_credit" ? "CREDIT" : result.payment === "card" ? "CARD" : "CASH",
     customerId: customerId ?? undefined,
     paidAmount: "0",
-    discount: "0",
+    discount: discount.toFixed(2),
     items: Array.from(lines, ([productId, line]) => ({
       productId,
       quantity: line.quantity.toFixed(3),
@@ -756,15 +868,17 @@ async function createVoiceRecords(
     throw new VoiceServiceError("The sale total exceeds the configured voice amount limit.", 422);
   }
   const sold = Array.from(lines.values(), (line) => `${plainNumber(line.quantity)} ${line.productName}`).join(", ");
+  const lessEn = discount.isZero() ? "" : ` Discount ${discount.toFixed(2)}.`;
+  const lessUr = discount.isZero() ? "" : ` رعایت ${plainNumber(discount)}۔`;
   return {
     resultRef: `order:${order.id}`,
     recordId: order.id,
     message: action === "add_credit" ? {
-      en: `Credit sale saved: ${sold}. Total ${order.total.toFixed(2)}.`,
-      ur: `ادھار لکھ دیا۔ کل رقم ${plainNumber(order.total)}۔`,
+      en: `Credit sale saved: ${sold}.${lessEn} Total ${order.total.toFixed(2)}.`,
+      ur: `ادھار لکھ دیا۔${lessUr} کل رقم ${plainNumber(order.total)}۔`,
     } : {
-      en: `Sale saved: ${sold}. Total ${order.total.toFixed(2)}.`,
-      ur: `بل محفوظ ہو گیا۔ کل رقم ${plainNumber(order.total)}۔`,
+      en: `Sale saved: ${sold}.${lessEn} Total ${order.total.toFixed(2)}${result.payment === "card" ? ", paid by card" : ""}.`,
+      ur: `بل محفوظ ہو گیا۔${lessUr} کل رقم ${plainNumber(order.total)}۔`,
     },
   };
 }
@@ -775,7 +889,7 @@ export async function confirmVoiceDraft(
   input: z.infer<typeof voiceConfirmInputSchema>,
 ) {
   const now = new Date();
-  const { prisma, features } = await voiceUser(userId);
+  const { prisma, features, shop } = await voiceUser(userId);
   const existing = await prisma.voiceDraft.findFirst({ where: { id: input.draftId, userId } });
   if (!existing) throw new VoiceServiceError("Voice draft not found.", 404);
   if (existing.status === "CONFIRMED") {
@@ -807,7 +921,7 @@ export async function confirmVoiceDraft(
         }
         throw new VoiceServiceError("This voice draft is no longer pending or has expired.", 409);
       }
-      const created = await createVoiceRecords(transaction, existing, payload, input.choices);
+      const created = await createVoiceRecords(transaction, existing, payload, input.choices, shop);
       await transaction.voiceDraft.update({
         where: { id: existing.id },
         data: {
@@ -816,12 +930,14 @@ export async function confirmVoiceDraft(
           auditData: JSON.stringify({
             editedFields: input.choices ?? {},
             ...(created.previousPrices ? { previousPrices: created.previousPrices } : {}),
+            ...(created.undo ? { undo: created.undo } : {}),
           }),
         },
       });
-      return { status: "confirmed" as const, resultRef: created.resultRef, recordId: created.recordId, message: created.message };
+      return { status: "confirmed" as const, resultRef: created.resultRef, recordId: created.recordId, message: created.message, canUndo: created.canUndo !== false };
     }, { isolationLevel: "Serializable" });
   } catch (error) {
+    if (error instanceof UserError) throw asVoiceError(error);
     // The order and quantity services report user-facing problems (such as low stock) as plain errors.
     if (error instanceof RangeError || (error instanceof Error && error.constructor === Error)) {
       throw new VoiceServiceError(error.message, 409);
@@ -877,6 +993,8 @@ export async function undoVoiceDraft(userId: string, draftId: string) {
     throw new VoiceServiceError("The two-minute undo window has expired. Use the normal permission-controlled flow.", 409);
   }
   const action = draft.action as VoiceAction;
+  const audit: unknown = JSON.parse(draft.auditData ?? "{}");
+  const undoForm = z.object({ undo: z.unknown() }).safeParse(audit).data?.undo;
 
   await prisma.$transaction(async (transaction) => {
     const claim = await transaction.voiceDraft.updateMany({
@@ -884,6 +1002,7 @@ export async function undoVoiceDraft(userId: string, draftId: string) {
       data: { status: "UNDONE", undoneAt: new Date(), undoneById: userId },
     });
     if (claim.count !== 1) throw new VoiceServiceError("This voice record has already been undone.", 409);
+    if (undoForm) return undoVoiceForm(transaction, draft, undoForm);
 
     if (action === "add_bill" || action === "add_credit") {
       const order = await transaction.order.findFirst({
@@ -913,6 +1032,7 @@ export async function undoVoiceDraft(userId: string, draftId: string) {
           },
         });
       }
+      await returnMaterials(transaction, order.id, userId, `Undo voice order ${order.orderNumber}`);
       for (const entry of order.ledgerEntries.filter((candidate) => candidate.type === "CREDIT_SALE")) {
         await transaction.ledgerEntry.create({
           data: {
@@ -998,37 +1118,15 @@ export async function undoVoiceDraft(userId: string, draftId: string) {
     }
 
     if (action === "add_stock" || action === "remove_stock") {
-      const movements = await transaction.stockMovement.findMany({ where: { voiceDraftId: draft.id, source: "voice" } });
-      if (!movements.length) throw new VoiceServiceError("This stock change can no longer be undone.", 409);
-      for (const movement of movements) {
-        const reversal = movement.quantity.negated();
-        const updated = await transaction.product.updateMany({
-          where: { id: movement.productId, ...(reversal.isNegative() ? { stock: { gte: movement.quantity } } : {}) },
-          data: { stock: { increment: reversal } },
-        });
-        if (updated.count !== 1) {
-          throw new VoiceServiceError("That stock has already been sold, so it cannot be undone.", 409);
-        }
-        await transaction.stockMovement.create({
-          data: {
-            productId: movement.productId,
-            userId,
-            type: "ADJUSTMENT",
-            quantity: reversal,
-            reason: "Voice stock change undone",
-            source: "voice",
-            voiceDraftId: draft.id,
-          },
-        });
-      }
+      if (!await undoStockMovements(transaction, draft.id, userId)) throw new VoiceServiceError("This stock change can no longer be undone.", 409);
       return;
     }
 
     if (action === "update_price") {
-      const audit = priceAuditSchema.safeParse(JSON.parse(draft.auditData ?? "{}"));
-      if (!audit.success) throw new VoiceServiceError("This price change can no longer be undone.", 409);
+      const prices = priceAuditSchema.safeParse(audit);
+      if (!prices.success) throw new VoiceServiceError("This price change can no longer be undone.", 409);
       // Newest first, in case one command changed the same product twice.
-      for (const change of audit.data.previousPrices.reverse()) {
+      for (const change of prices.data.previousPrices.reverse()) {
         const updated = await transaction.product.updateMany({
           where: { id: change.productId, price: change.after },
           data: { price: change.before },
@@ -1037,6 +1135,6 @@ export async function undoVoiceDraft(userId: string, draftId: string) {
       }
       return;
     }
-    throw new VoiceServiceError("This read-only voice action has no undo operation.", 409);
-  }, { isolationLevel: "Serializable" });
+    throw new VoiceServiceError("This voice action cannot be undone.", 409);
+  }, { isolationLevel: "Serializable" }).catch((error: unknown) => { throw asVoiceError(error); });
 }

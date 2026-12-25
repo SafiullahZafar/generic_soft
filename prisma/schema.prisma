@@ -76,6 +76,20 @@ enum ProductUnit {
   LITER
 }
 
+/// MART buys and sells ready products. KITCHEN also cooks its own from raw materials.
+enum BusinessType {
+  MART
+  KITCHEN
+}
+
+enum MaterialEntryType {
+  BUY
+  WASTE
+  COUNT
+  SALE
+  RETURN
+}
+
 enum StockMovementType {
   ADJUSTMENT
   PURCHASE_RECEIVED
@@ -191,6 +205,12 @@ model Product {
   reorderLevel   Decimal         @default(5) @db.Decimal(12, 3)
   unit           ProductUnit     @default(PIECE)
   trackStock     Boolean         @default(true)
+  /// Cooked from raw materials: has a recipe instead of its own stock and cost.
+  madeToOrder    Boolean         @default(false)
+  /// How many units the recipe quantities make.
+  recipeYield    Decimal         @default(1) @db.Decimal(12, 3)
+  recipe         RecipeItem[]
+  photo          ProductPhoto?
   isSystem       Boolean         @default(false)
   isActive       Boolean         @default(true)
   categoryId     Int
@@ -261,6 +281,8 @@ model OrderItem {
   quantity    Decimal  @db.Decimal(12, 3)
   unitPrice   Decimal  @db.Decimal(10, 2)
   costPrice   Decimal? @db.Decimal(10, 2)
+  /// A refunded dish is already cooked, so its cost is not taken back.
+  madeToOrder Boolean  @default(false)
   createdAt   DateTime @default(now())
 
   @@index([productId])
@@ -349,6 +371,8 @@ model StockMovement {
   user         User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
   type         StockMovementType
   quantity     Decimal           @db.Decimal(12, 3)
+  /// Cost of one unit at that time; used to value damaged and lost goods.
+  unitCost     Decimal?          @db.Decimal(10, 2)
   reason       String
   note         String?
   source       String            @default("pos") @db.VarChar(16)
@@ -511,15 +535,16 @@ model RecurringExpense {
 }
 
 model StoreSettings {
-  id           Int      @id @default(autoincrement())
-  shopId       String   @unique @default("main") @db.VarChar(40)
-  businessName String   @default("")
-  address      String?  @db.Text
+  id           Int          @id @default(autoincrement())
+  shopId       String       @unique @default("main") @db.VarChar(40)
+  businessName String       @default("")
+  businessType BusinessType @default(MART)
+  address      String?      @db.Text
   phone        String?
-  currency     String   @default("USD")
-  taxRate      Decimal  @default(8) @db.Decimal(5, 2)
-  logoUrl      String?  @db.LongText
-  updatedAt    DateTime @updatedAt
+  currency     String       @default("USD")
+  taxRate      Decimal      @default(8) @db.Decimal(5, 2)
+  logoUrl      String?      @db.LongText
+  updatedAt    DateTime     @updatedAt
 
   @@map("settings")
 }
@@ -564,4 +589,76 @@ model UserMessage {
 
   @@index([userId, readAt])
   @@map("user_messages")
+}
+
+/// Something bought to cook with, such as flour or chicken.
+model Material {
+  id           Int             @id @default(autoincrement())
+  shopId       String          @default("main") @db.VarChar(40)
+  name         String          @db.VarChar(160)
+  unit         ProductUnit     @default(KG)
+  /// May fall below zero: a sale is never refused because a count is a little off.
+  stock        Decimal         @default(0) @db.Decimal(14, 4)
+  reorderLevel Decimal         @default(0) @db.Decimal(14, 4)
+  /// Weighted average price of one unit in stock. Dishes are costed with this.
+  averageCost  Decimal         @default(0) @db.Decimal(14, 4)
+  /// Price of one unit at the last two buys, to show how it changed.
+  lastCost     Decimal?        @db.Decimal(14, 4)
+  previousCost Decimal?        @db.Decimal(14, 4)
+  isActive     Boolean         @default(true)
+  recipes      RecipeItem[]
+  entries      MaterialEntry[]
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@index([shopId, isActive])
+  @@map("materials")
+}
+
+/// Every change of a material's stock, with the price it was bought or used at.
+model MaterialEntry {
+  id         Int               @id @default(autoincrement())
+  shopId     String            @default("main") @db.VarChar(40)
+  materialId Int
+  material   Material          @relation(fields: [materialId], references: [id], onDelete: Restrict)
+  type       MaterialEntryType
+  /// Negative when the material leaves the stock.
+  quantity   Decimal           @db.Decimal(14, 4)
+  unitCost   Decimal           @db.Decimal(14, 4)
+  /// Exact amount paid, for buys only.
+  total      Decimal?          @db.Decimal(12, 2)
+  note       String?           @db.VarChar(300)
+  date       DateTime          @default(now())
+  orderId    String?           @db.VarChar(191)
+  userId     String?           @db.VarChar(191)
+  createdAt  DateTime          @default(now())
+
+  @@index([materialId, type, date])
+  @@index([shopId, type, date])
+  @@index([orderId])
+  @@map("material_entries")
+}
+
+model RecipeItem {
+  id         Int      @id @default(autoincrement())
+  productId  Int
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  materialId Int
+  material   Material @relation(fields: [materialId], references: [id], onDelete: Restrict)
+  /// For the whole recipe, which makes Product.recipeYield units.
+  quantity   Decimal  @db.Decimal(14, 4)
+
+  @@unique([productId, materialId])
+  @@index([materialId])
+  @@map("recipe_items")
+}
+
+/// Kept apart from the product, so product lists stay small.
+model ProductPhoto {
+  id        Int     @id @default(autoincrement())
+  productId Int     @unique
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  data      String  @db.MediumText
+
+  @@map("product_photos")
 }

@@ -1,5 +1,6 @@
 import { requireRole } from "@/lib/auth";
 import { errorResponse, expenseInput } from "@/lib/validation";
+import { deleteExpense } from "@/server/services/delete-service";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -40,17 +41,7 @@ export async function DELETE(_request: Request, context: RouteContext) {
   const prisma = authorization.db;
   try {
     const { id } = await context.params;
-    const expense = await prisma.expense.findUnique({ where: { id } });
-    if (!expense) return Response.json({ error: "Expense not found." }, { status: 404 });
-    if (expense.voidedAt) return Response.json({ error: "Expense is already voided." }, { status: 409 });
-    if (expense.recurringExpenseId) {
-      await prisma.$transaction([
-        prisma.expense.delete({ where: { id } }),
-        prisma.recurringExpense.update({ where: { id: expense.recurringExpenseId }, data: { isActive: false } }),
-      ]);
-    } else {
-      await prisma.expense.delete({ where: { id } });
-    }
+    await prisma.$transaction((transaction) => deleteExpense(transaction, id));
     return Response.json({ ok: true });
   } catch (error) {
     return errorResponse(error);

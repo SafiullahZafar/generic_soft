@@ -5,12 +5,13 @@ import { prisma } from "@/lib/prisma";
 export const MAIN_SHOP = "main";
 
 /**
- * Tables that carry a shopId. Their child rows (order items, aliases, supplier payments) are only
+ * Tables that carry a shopId. Their child rows (order items, aliases, recipes, supplier payments) are only
  * reached through them, so they need none.
  */
 const SHOP_MODELS = new Set<string>([
   "User", "Customer", "Category", "Product", "Order", "Supplier", "Purchase", "StockMovement",
   "ExpenseCategory", "CustomerPayment", "LedgerEntry", "Expense", "RecurringExpense", "StoreSettings",
+  "Material", "MaterialEntry",
 ]);
 const FILTERED = new Set([
   "findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow", "findMany", "count", "aggregate",

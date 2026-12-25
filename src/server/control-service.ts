@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { Prisma } from "@prisma/client";
+import type { BusinessType, Prisma } from "@prisma/client";
 import { hash } from "bcryptjs";
 import { z } from "zod";
 import { allowedFeatures, FEATURES, parseFeatures, UNLIMITED, type AppRole } from "@/lib/access";
@@ -10,12 +10,13 @@ import { getSystemSettings } from "@/lib/system-settings";
 import { userInput } from "@/lib/validation";
 import { deleteDemo } from "@/server/demo-service";
 import { generalLimit } from "@/server/voice/limits";
-import { listShops, openShop } from "@/server/shop-service";
+import { listShops, openShop, setShopType } from "@/server/shop-service";
 
 /** In place of a shop id: open a new, empty shop for this account. */
 export const NEW_SHOP = "new";
 
 const shopInput = z.string().min(1).max(40);
+const businessTypeInput = z.enum(["MART", "KITCHEN"]);
 const limitInput = z.number().int().min(UNLIMITED).max(10_000);
 
 export const accountUpdateInput = z.object({
@@ -28,9 +29,11 @@ export const accountUpdateInput = z.object({
   voiceLimit: limitInput.nullable(),
   textLimit: limitInput.nullable(),
   shopId: shopInput,
+  /** Belongs to the shop, so it changes for everyone who works there. */
+  businessType: businessTypeInput,
 }).partial();
 
-export const accountCreateInput = userInput.extend({ shopId: shopInput });
+export const accountCreateInput = userInput.extend({ shopId: shopInput, businessType: businessTypeInput.optional() });
 
 export const systemSettingsInput = z.object({
   demoEnabled: z.boolean(),
@@ -67,6 +70,11 @@ export async function listAccounts() {
     getSystemSettings(),
     listShops(),
   ]);
+  const demoShops = await prisma.storeSettings.findMany({
+    where: { shopId: { in: demos.map((user) => user.shopId) } },
+    select: { shopId: true, businessType: true },
+  });
+  const types = new Map([...shops.map((shop) => [shop.id, shop.businessType] as const), ...demoShops.map((shop) => [shop.shopId, shop.businessType] as const)]);
   const ids = [...staff, ...demos].map((user) => user.id);
   const [recent, total, visits] = await Promise.all([
     prisma.voiceRequestLog.groupBy({ by: ["userId", "kind"], where: { userId: { in: ids }, createdAt: { gt: hourAgo } }, _count: true }),
@@ -89,6 +97,7 @@ export async function listAccounts() {
       roleFeatures: allowedFeatures({ ...user, role, features: null }),
       voiceLimit: user.voiceLimit ?? generalLimit(user.isDemo, "voice", settings),
       textLimit: user.textLimit ?? generalLimit(user.isDemo, "text", settings),
+      businessType: types.get(user.shopId) ?? "MART",
       isLive: Boolean(user.lastSeenAt && user.lastSeenAt > liveSince),
       device: devices.get(user.id) ?? null,
       voiceUsed: usedThisHour(user.id, "voice"),
@@ -109,20 +118,22 @@ export async function listAccounts() {
 }
 
 /** The chosen shop, opened first when it is a new one. */
-async function resolveShop(shopId: string, ownerName: string) {
-  if (shopId === NEW_SHOP) return openShop(`${ownerName}'s shop`.slice(0, 160));
+async function resolveShop(shopId: string, ownerName: string, businessType: BusinessType = "MART") {
+  if (shopId === NEW_SHOP) return openShop(`${ownerName}'s shop`.slice(0, 160), businessType);
   if (!(await listShops()).some((shop) => shop.id === shopId)) throw new ControlError("Shop not found.", 404);
   return shopId;
 }
 
 export async function createAccount(input: z.infer<typeof accountCreateInput>) {
-  const { password, shopId, ...fields } = input;
+  const { password, shopId: wantedShop, businessType, ...fields } = input;
   // Checked first, so a repeated email does not leave an empty shop behind.
   if (await prisma.user.findUnique({ where: { email: fields.email }, select: { id: true } })) {
     throw new ControlError("This email already has an account.", 409);
   }
   const passwordHash = await hash(password, 12);
-  return prisma.user.create({ data: { ...fields, passwordHash, shopId: await resolveShop(shopId, fields.name) } });
+  const shopId = await resolveShop(wantedShop, fields.name, businessType);
+  if (businessType && wantedShop !== NEW_SHOP) await setShopType(shopId, businessType);
+  return prisma.user.create({ data: { ...fields, passwordHash, shopId } });
 }
 
 export async function updateAccount(ownId: string, id: string, input: z.infer<typeof accountUpdateInput>) {
@@ -134,8 +145,9 @@ export async function updateAccount(ownId: string, id: string, input: z.infer<ty
   if (user.isDemo && (input.email || input.password || input.role || input.shopId)) {
     throw new ControlError("Demo users have no email, password or role, and keep their own shop.", 409);
   }
-  const { password, features, shopId: wantedShop, ...fields } = input;
-  const shopId = wantedShop && wantedShop !== user.shopId ? await resolveShop(wantedShop, input.name ?? user.name) : undefined;
+  const { password, features, shopId: wantedShop, businessType, ...fields } = input;
+  const shopId = wantedShop && wantedShop !== user.shopId ? await resolveShop(wantedShop, input.name ?? user.name, businessType) : undefined;
+  if (businessType && wantedShop !== NEW_SHOP) await setShopType(shopId ?? user.shopId, businessType);
   const updated = await prisma.user.update({
     where: { id },
     data: {

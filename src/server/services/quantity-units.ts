@@ -1,7 +1,7 @@
 import { decimal, quantity, type DecimalValue } from "../../lib/decimal-math";
 
 export type ProductUnit = "KG" | "PIECE" | "LITER";
-export type InputUnit = "KG" | "GRAM" | "PIECE" | "DOZEN" | "LITER";
+export type InputUnit = "KG" | "GRAM" | "PIECE" | "DOZEN" | "LITER" | "ML";
 
 const inputFamilies: Record<InputUnit, "WEIGHT" | "COUNT" | "VOLUME"> = {
   KG: "WEIGHT",
@@ -9,6 +9,7 @@ const inputFamilies: Record<InputUnit, "WEIGHT" | "COUNT" | "VOLUME"> = {
   PIECE: "COUNT",
   DOZEN: "COUNT",
   LITER: "VOLUME",
+  ML: "VOLUME",
 };
 
 const baseUnits: Record<ProductUnit, "KG" | "PIECE" | "LITER"> = {
@@ -34,7 +35,7 @@ export function normalizeQuantity(value: DecimalValue, from: InputUnit, to: Prod
     throw new RangeError("Piece quantities must be whole numbers.");
   }
 
-  const normalized = from === "GRAM"
+  const normalized = from === "GRAM" || from === "ML"
     ? input.div(1000)
     : from === "DOZEN"
       ? input.mul(12)

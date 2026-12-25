@@ -1,5 +1,6 @@
 import { requireRole } from "@/lib/auth";
 import { errorResponse } from "@/lib/validation";
+import { presentProduct, recipeInclude } from "@/server/services/material-service";
 
 export async function GET() {
   const authorization = await requireRole(["ADMIN", "MANAGER"], "Inventory");
@@ -9,7 +10,7 @@ export async function GET() {
     const [products, movements] = await Promise.all([
       prisma.product.findMany({
         where: { isActive: true, isSystem: false },
-        include: { category: true, aliases: true },
+        include: { category: true, aliases: true, ...recipeInclude },
         orderBy: { name: "asc" },
       }),
       prisma.stockMovement.findMany({
@@ -19,7 +20,7 @@ export async function GET() {
         include: { product: { select: { id: true, name: true, sku: true } }, user: { select: { name: true } } },
       }),
     ]);
-    return Response.json({ products, movements });
+    return Response.json({ products: products.map(presentProduct), movements });
   } catch (error) {
     return errorResponse(error);
   }

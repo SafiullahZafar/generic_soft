@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { X } from "lucide-react";
 import { UNLIMITED, type AppRole, type Feature } from "@/lib/access";
+import type { BusinessType } from "@prisma/client";
 import type { systemSettingsInput } from "@/server/control-service";
 import type { z } from "zod";
 
@@ -25,8 +26,10 @@ export type Account = {
   device: string | null;
   lastSeenAt: string | null;
   shopId: string;
+  businessType: BusinessType;
 };
-export type Shop = { id: string; name: string };
+export type Shop = { id: string; name: string; businessType: BusinessType };
+export const businessTypeNames: Record<BusinessType, string> = { MART: "Mart", KITCHEN: "Cooking" };
 export type SystemSettings = z.infer<typeof systemSettingsInput>;
 export type Overview = {
   accounts: Account[];

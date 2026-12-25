@@ -1,10 +1,11 @@
 import { requireRole } from "@/lib/auth";
+import { voiceErrorResponse } from "@/server/voice/error-response";
 import { errorResponse, voiceConfirmInputSchema } from "@/lib/validation";
 import { confirmVoiceDraft, VoiceServiceError } from "@/server/voice/service";
 
 function failure(error: unknown) {
   if (error instanceof VoiceServiceError) {
-    return Response.json({ error: error.message }, { status: error.status });
+    return voiceErrorResponse(error);
   }
   return errorResponse(error);
 }

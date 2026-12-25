@@ -1,5 +1,6 @@
 import { requireRole } from "@/lib/auth";
 import { errorResponse, productCategoryInput } from "@/lib/validation";
+import { deleteCategory } from "@/server/services/delete-service";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -30,10 +31,7 @@ export async function DELETE(_request: Request, context: RouteContext) {
   try {
     const id = parseId((await context.params).id);
     if (!id) return Response.json({ error: "Invalid category id." }, { status: 400 });
-    const category = await prisma.category.findUnique({ where: { id }, include: { _count: { select: { products: true } } } });
-    if (!category) return Response.json({ error: "Category not found." }, { status: 404 });
-    if (category._count.products > 0) return Response.json({ error: "This category is used by products and cannot be deleted." }, { status: 409 });
-    await prisma.category.delete({ where: { id } });
+    await prisma.$transaction((transaction) => deleteCategory(transaction, id));
     return Response.json({ ok: true });
   } catch (error) {
     return errorResponse(error);

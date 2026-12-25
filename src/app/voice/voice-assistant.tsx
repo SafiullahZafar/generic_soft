@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Mic, MicOff, RotateCcw, Send, X } from "lucide-react";
 import type { ApiOrder } from "../pos-app";
+import type { PageName } from "@/lib/access";
+import type { VoiceAnswer, VoiceForm, VoiceFormValues } from "@/lib/voice-form";
 import { createSilenceDetector, MAX_RECORDING_MS } from "./silence-detector";
+import { isFormComplete, VoiceFormEditor } from "./voice-form";
 
 export type VoiceLanguage = "en" | "ur";
 type CandidateProduct = { id: number; name: string; price: string; unit: "KG" | "PIECE" | "LITER"; score: number };
@@ -39,11 +42,17 @@ type VoiceFields = {
   expenses?: string;
   stock?: { name: string; stock: string; unit: string }[];
   order?: ApiOrder;
+  discount?: string | null;
+  phone?: string | null;
+  form?: VoiceForm;
+  answer?: VoiceAnswer;
+  page?: PageName;
 };
 /** What is finished and what is left of a command such as "sell 3 cola, add 5 and print the bill". */
-type CommandRun = { messages: string[]; draftIds: string[]; order: ApiOrder | null; rest: unknown[] };
-const emptyRun = (rest: unknown[] = []): CommandRun => ({ messages: [], draftIds: [], order: null, rest });
-type SavedReply = { message?: { en: string; ur: string } };
+type CommandRun = { messages: string[]; draftIds: string[]; saved: number; order: ApiOrder | null; page: PageName | null; rest: unknown[] };
+const emptyRun = (rest: unknown[] = []): CommandRun => ({ messages: [], draftIds: [], saved: 0, order: null, page: null, rest });
+const CARRIED_UNDO = "pos-voice-undo";
+type SavedReply = { message?: { en: string; ur: string }; canUndo?: boolean };
 type VoiceReply = {
   draftId: string | null;
   action: string;
@@ -78,6 +87,9 @@ const translations = {
     note: "Note",
     date: "Date",
     category: "Expense category",
+    discount: "Discount",
+    opening: "Opening",
+    noAccess: "Your account does not have access to this page:",
     product: "Product",
     quantity: "Quantity",
     unit: "Unit",
@@ -139,6 +151,9 @@ const translations = {
     note: "تفصیل",
     date: "تاریخ",
     category: "خرچ کی قسم",
+    discount: "رعایت",
+    opening: "کھل رہا ہے:",
+    noAccess: "آپ کو اس صفحے کی اجازت نہیں ہے:",
     product: "مصنوعہ",
     quantity: "مقدار",
     unit: "اکائی",
@@ -241,6 +256,9 @@ export default function VoiceAssistant({
   onAutoSaveChange,
   onRecordsChanged,
   onPrintOrder,
+  canOpenPage,
+  onOpenPage,
+  kitchen,
 }: {
   language: VoiceLanguage;
   onLanguageChange: (language: VoiceLanguage) => void;
@@ -250,6 +268,9 @@ export default function VoiceAssistant({
   onAutoSaveChange: (enabled: boolean) => void;
   onRecordsChanged: () => void;
   onPrintOrder: (order: ApiOrder, message: string) => void;
+  canOpenPage: (page: PageName) => boolean;
+  onOpenPage: (page: PageName) => void;
+  kitchen: boolean;
 }) {
   const [enabled, setEnabled] = useState(false);
   const [usage, setUsage] = useState<Usage | null>(null);
@@ -263,7 +284,9 @@ export default function VoiceAssistant({
   const [customerName, setCustomerName] = useState("");
   const [createCustomer, setCreateCustomer] = useState(false);
   const [note, setNote] = useState("");
+  const [discount, setDiscount] = useState("");
   const [product, setProduct] = useState<ProductDraft | null>(null);
+  const [formValues, setFormValues] = useState<VoiceFormValues | null>(null);
   const [date, setDate] = useState(todayInput);
   const [categoryId, setCategoryId] = useState("");
   const [items, setItems] = useState<EditableItem[]>([]);
@@ -318,6 +341,18 @@ export default function VoiceAssistant({
     }, 120_000);
     return () => window.clearTimeout(timeout);
   }, [undoDraftIds]);
+
+  useEffect(() => {
+    // Every page has its own assistant; the undo of "save this and open that page" moves along.
+    const carried = window.sessionStorage.getItem(CARRIED_UNDO);
+    if (!carried) return;
+    const timer = window.setTimeout(() => {
+      window.sessionStorage.removeItem(CARRIED_UNDO);
+      setUndoDraftIds(JSON.parse(carried) as string[]);
+      setUndoAvailable(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const stopRecording = useCallback(() => {
     if (timerRef.current !== null) window.clearInterval(timerRef.current);
@@ -446,6 +481,8 @@ export default function VoiceAssistant({
         ? `${entry.name} کا اسٹاک ${entry.stock} ہے۔`
         : `${entry.name}: ${entry.stock} in stock.`).join(" ");
     }
+    if (result.fields.answer) return result.fields.answer.spoken[language];
+    if (result.fields.form) return result.fields.form.title[language];
     if (result.readOnly && result.ambiguities.customer?.length) return strings.candidates;
     return result.confirm_text || strings.summary;
   }
@@ -456,28 +493,43 @@ export default function VoiceAssistant({
   }
 
   function noteSaved(draftId: string, saved: SavedReply) {
-    runRef.current.draftIds.push(draftId);
+    runRef.current.saved += 1;
+    if (saved.canUndo !== false) runRef.current.draftIds.push(draftId);
     runRef.current.messages.push(saved.message?.[language] ?? strings.spokenSaved);
   }
 
   /** Ends the command: reports what was done, offers one undo for all of it, and prints if asked. */
   async function finishRun(problem = "") {
-    const { messages, draftIds, order } = runRef.current;
+    const { messages, draftIds, saved, order, page } = runRef.current;
     runRef.current = emptyRun();
     setReply(null);
     setProgress("");
-    const summary = [...messages, ...(order ? [strings.printing] : [])].join(" ");
+    const opened = page !== null && canOpenPage(page);
+    const summary = [
+      ...messages, ...(order ? [strings.printing] : []), ...(page ? [`${opened ? strings.opening : strings.noAccess} ${page}`] : []),
+    ].join(" ");
     setSavedNotice(summary);
     setError(problem);
     if (draftIds.length) {
       setUndoDraftIds(draftIds);
       setUndoAvailable(true);
-      onRecordsChanged();
     }
+    if (saved) onRecordsChanged();
     // The speech service takes 200 characters, so a long list is spoken as a count.
     const spokenSummary = summary.length + problem.length < 200 ? summary : `${messages.length} ${strings.tasksDone}`;
     const spoken = speak([spokenSummary, problem].filter(Boolean).join(" "));
-    if (!order) return;
+    if (!order) {
+      if (!opened) return;
+      // Leaving this page stops the voice, so let it finish its few words.
+      if (speakReplies) {
+        await Promise.race([spoken, new Promise((resolve) => window.setTimeout(resolve, 2500))]);
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+      }
+      setOpen(false);
+      if (draftIds.length) window.sessionStorage.setItem(CARRIED_UNDO, JSON.stringify(draftIds));
+      onOpenPage(page);
+      return;
+    }
     // The print dialog freezes the page, so give the spoken answer a moment to start.
     await Promise.race([spoken, new Promise((resolve) => window.setTimeout(resolve, 2500))]);
     setOpen(false);
@@ -486,7 +538,7 @@ export default function VoiceAssistant({
 
   /** Shows a step that needs the user, along with what is already done. */
   function pauseRun(result: VoiceReply, problem = "") {
-    const { messages, draftIds, rest } = runRef.current;
+    const { messages, draftIds, saved, rest } = runRef.current;
     setProgress([
       messages.length ? `${strings.done}: ${messages.join(" ")}` : "",
       rest.length ? `${strings.stepsLeft}: ${rest.length}` : "",
@@ -494,8 +546,8 @@ export default function VoiceAssistant({
     if (draftIds.length) {
       setUndoDraftIds([...draftIds]);
       setUndoAvailable(true);
-      onRecordsChanged();
     }
+    if (saved) onRecordsChanged();
     applyReply(result, !problem);
     if (problem) {
       setError(problem);
@@ -517,14 +569,17 @@ export default function VoiceAssistant({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ step }),
           });
+          run.rest.unshift(...current.nextSteps ?? []);
         } catch (failure) {
           return finishRun([friendlyError(failure), run.rest.length ? strings.stepsSkipped : ""].filter(Boolean).join(" "));
         }
       }
       if (current.fields.order) {
         run.order = current.fields.order;
+      } else if (current.fields.page) {
+        run.page = current.fields.page;
       } else if (current.readOnly) {
-        const onlyStep = !run.rest.length && !run.messages.length && !run.order;
+        const onlyStep = !run.rest.length && !run.messages.length && !run.order && !run.page;
         if (onlyStep || current.ambiguities.customer?.length) return pauseRun(current);
         run.messages.push(getSpokenReply(current));
       } else {
@@ -555,12 +610,12 @@ export default function VoiceAssistant({
   /** Closes an answer; when it was one step of a longer command, the next steps follow. */
   async function closeAnswer() {
     const run = runRef.current;
-    if (!reply || (!run.rest.length && !run.messages.length && !run.order)) {
+    if (!reply || (!run.rest.length && !run.messages.length && !run.order && !run.page)) {
       setReply(null);
       setProgress("");
       return;
     }
-    if (reply.fields.balance !== undefined) run.messages.push(getSpokenReply(reply));
+    if (reply.fields.balance !== undefined || reply.fields.answer) run.messages.push(getSpokenReply(reply));
     setBusy(true);
     setReply(null);
     try {
@@ -582,6 +637,8 @@ export default function VoiceAssistant({
     setCustomerName(result.fields.customer ?? "");
     setCreateCustomer(result.action === "add_customer");
     setNote(result.fields.note ?? "");
+    setDiscount(result.fields.discount ?? "");
+    setFormValues(result.fields.form?.values ?? null);
     const spokenProduct = result.fields.product;
     setProduct(spokenProduct ? {
       name: spokenProduct.name, category: spokenProduct.category, price: spokenProduct.price,
@@ -600,7 +657,8 @@ export default function VoiceAssistant({
         unitPrice: item.price ?? (result.action === "update_price" ? "" : selected?.price) ?? "",
       };
     }));
-    setReviewed(!result.needs_review);
+    // A form has a button that names what it does; pressing it is the review.
+    setReviewed(!result.needs_review || Boolean(result.fields.form));
     setError("");
     setSpeechNotice("");
     // Browser speech is blocked unless it follows a user gesture. Audio submissions
@@ -777,6 +835,8 @@ export default function VoiceAssistant({
         ...(note.trim() ? { note: note.trim() } : {}),
         ...(date ? { date: new Date(`${date}T12:00:00`).toISOString() } : {}),
         ...(categoryId ? { categoryId: Number(categoryId) } : {}),
+        ...(saleAction ? { discount: discount.trim() } : {}),
+        ...(formValues ? { form: formValues } : {}),
         reviewed,
         ...(product ? { product: productChoice(product) } : {}),
         ...(items.length ? { items: items.map((item) => ({
@@ -854,13 +914,16 @@ export default function VoiceAssistant({
 
   const stockAction = reply?.action === "add_stock" || reply?.action === "remove_stock";
   const priceAction = reply?.action === "update_price";
+  const saleAction = reply?.action === "add_bill" || reply?.action === "add_credit";
+  const form = reply?.fields.form;
   const canSave = Boolean(reply?.draftId) && !busy &&
+    (!form || Boolean(formValues && isFormComplete(form, formValues))) &&
     (!reply?.needs_review || reviewed) &&
     (reply?.action !== "add_expense" || Boolean(amount.trim() && note.trim() && categoryId)) &&
     (reply?.action !== "receive_payment" || Boolean(amount.trim() && (customerId || createCustomer && customerName.trim()))) &&
     (reply?.action !== "add_credit" || Boolean(customerId || createCustomer && customerName.trim())) &&
     (reply?.action !== "add_product" || Boolean(product?.name.trim() && product.category.trim() && Number(product.price) > 0)) &&
-    (!stockAction || Boolean(items.length && items.every((item) => item.productId && Number(item.quantity) > 0))) &&
+    (Boolean(form) || !stockAction || Boolean(items.length && items.every((item) => item.productId && Number(item.quantity) > 0))) &&
     (!priceAction || Boolean(items.length && items.every((item) => item.productId && Number(item.unitPrice) > 0))) &&
     (reply?.action !== "add_customer" || Boolean(customerName.trim())) &&
     (!["add_bill", "add_credit"].includes(reply?.action ?? "") ||
@@ -895,7 +958,9 @@ export default function VoiceAssistant({
             <label className="voice-toggle"><input type="checkbox" checked={autoSave} onChange={(event) => onAutoSaveChange(event.target.checked)} />{strings.autoSave}</label>
           </div>
           {speechNotice && <p className="voice-intro" role="status">{speechNotice}</p>}
-          <label className="voice-text-label">{strings.typeInstead}<textarea value={text} onChange={(event) => setText(event.target.value)} maxLength={500} rows={3} placeholder={language === "ur" ? "اپنی درخواست لکھیں" : "add 10 chips in stock · sell 2 chips · chips price 120"} /></label>
+          <label className="voice-text-label">{strings.typeInstead}<textarea value={text} onChange={(event) => setText(event.target.value)} maxLength={500} rows={3} placeholder={language === "ur" ? "اپنی درخواست لکھیں" : kitchen
+            ? "make a recipe burger with 150 gram chicken and 1 bun, price 450 · bought 10 kg chicken for 6500 · profit today"
+            : "add 10 chips in stock · sell 2 chips · bought 24 cola for 1200 · profit today"} /></label>
           <button className="button button-accent voice-submit" type="button" disabled={!enabled || !text.trim() || busy} onClick={() => void sendText()}><Send size={17} />{busy ? strings.working : strings.send}</button>
         </>}
         {reply && <>
@@ -911,10 +976,14 @@ export default function VoiceAssistant({
                   ? reply.fields.stock?.length
                     ? reply.fields.stock.map((entry) => <div key={entry.name}><span>{entry.name}</span><b>{entry.stock} {entry.unit.toLowerCase()}</b></div>)
                     : <span>{strings.emptyStock}</span>
-                  : null}
+                  : reply.fields.answer
+                    ? <><strong>{reply.fields.answer.title[language]}</strong>{reply.fields.answer.rows.map((entry, index) =>
+                      <div key={index}><span>{entry.label[language]}</span><b>{entry.value}</b></div>)}</>
+                    : null}
             {reply.ambiguities.customer?.length ? <><strong>{strings.candidates}</strong>{reply.ambiguities.customer.map((candidate) => <button key={candidate.id} className="voice-choice-button" type="button" disabled={busy} onClick={() => void chooseReadCustomer(candidate)}>{candidate.name}</button>)}</> : null}
           </div>}
-          {!reply.readOnly && <>
+          {form && formValues && <VoiceFormEditor form={form} values={formValues} language={language} onChange={setFormValues} />}
+          {!reply.readOnly && !form && <>
             {product && <div className="voice-choice-grid">
               <label>{strings.productName}<input value={product.name} maxLength={160} onChange={(event) => setProduct({ ...product, name: event.target.value })} /></label>
               <label>{strings.productCategory}<input list="voice-product-categories" value={product.category} maxLength={80} onChange={(event) => setProduct({ ...product, category: event.target.value })} /></label>
@@ -945,6 +1014,7 @@ export default function VoiceAssistant({
               <label className="voice-field">{strings.date}<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
             </>}
             {reply.action === "add_expense" || reply.action === "receive_payment" || reply.action === "add_bill" || reply.action === "add_credit" ? <label className="voice-field">{strings.note}<textarea rows={2} value={note} onChange={(event) => setNote(event.target.value)} /></label> : null}
+            {saleAction && <label className="voice-field">{strings.discount}<input value={discount} maxLength={20} placeholder="50 / 10%" onChange={(event) => setDiscount(event.target.value)} /></label>}
             {resolvedItems.map((item, index) => {
               const candidate = item.candidateProducts.find((product) => product.id === Number(items[index]?.productId));
               return <fieldset className="voice-item-editor" key={`${item.name}-${index}`}>
@@ -971,8 +1041,8 @@ export default function VoiceAssistant({
           </>}
           {reply.readOnly && <button className="button button-outline voice-submit" type="button" disabled={busy} onClick={() => void closeAnswer()}>{strings.cancel}</button>}
           {!reply.readOnly && <div className="voice-actions">
-            <button className="button button-danger" type="button" disabled={busy} onClick={() => void cancelDraft()}>{strings.cancel}</button>
-            <button className="button button-accent" type="button" aria-label={strings.confirmLabel} disabled={!canSave} onClick={() => void confirm()}><Check size={18} />{busy ? strings.working : strings.save}</button>
+            <button className={`button ${form?.danger ? "button-outline" : "button-danger"}`} type="button" disabled={busy} onClick={() => void cancelDraft()}>{strings.cancel}</button>
+            <button className={`button ${form?.danger ? "button-danger" : "button-accent"}`} type="button" aria-label={form?.button?.[language] ?? strings.confirmLabel} disabled={!canSave} onClick={() => void confirm()}><Check size={18} />{busy ? strings.working : form?.button?.[language] ?? strings.save}</button>
           </div>}
         </>}
         {speechNotice && reply && <p className="voice-intro" role="status">{speechNotice}</p>}

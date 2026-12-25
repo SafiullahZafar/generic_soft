@@ -6,7 +6,7 @@ import { MessageSquare, Plus, Search, Settings, Trash2 } from "lucide-react";
 import { UNLIMITED } from "@/lib/access";
 import { DemoSettingsDialog, MessageDialog, NewAccountDialog } from "./dialogs";
 import ManageAccount from "./manage-account";
-import { dateTime, Dialog, problemText, request, useAddressChoice, useOverview, type Account } from "./shared";
+import { businessTypeNames, dateTime, Dialog, problemText, request, useAddressChoice, useOverview, type Account } from "./shared";
 
 type Status = "all" | "live" | "away" | "off" | "used-up";
 
@@ -34,6 +34,7 @@ export default function AccountsPage({ kind, onNotice }: { kind: "staff" | "demo
   const [status, setStatus] = useState<Status>("all");
   const [role, setRole] = useState("all");
   const [shop, setShop] = useState("all");
+  const [type, setType] = useState("all");
   const [open, setOpen] = useState<"add" | "settings" | null>(null);
   const [recipient, setRecipient] = useState<Account | null>(null);
   const [removing, setRemoving] = useState<Account | null>(null);
@@ -44,8 +45,8 @@ export default function AccountsPage({ kind, onNotice }: { kind: "staff" | "demo
   const wanted = search.trim().toLowerCase();
   const rows = all.filter((account) =>
     (!wanted || account.name.toLowerCase().includes(wanted) || (!isDemo && account.email.toLowerCase().includes(wanted))) &&
-    matchesStatus(account, status) && (role === "all" || account.role === role) && (shop === "all" || account.shopId === shop));
-  const filtered = Boolean(wanted) || status !== "all" || role !== "all" || shop !== "all";
+    matchesStatus(account, status) && (role === "all" || account.role === role) && (shop === "all" || account.shopId === shop) && (type === "all" || account.businessType === type));
+  const filtered = Boolean(wanted) || status !== "all" || role !== "all" || shop !== "all" || type !== "all";
   const managed = all.find((account) => account.id === managedId);
 
   function done(message: string) {
@@ -95,6 +96,9 @@ export default function AccountsPage({ kind, onNotice }: { kind: "staff" | "demo
           <option value="all">Any status</option><option value="live">Live now</option><option value="away">Not live</option>
           <option value="used-up">Used all commands</option><option value="off">Switched off</option>
         </select>
+        <select className="select-small" aria-label="Business type" value={type} onChange={(event) => setType(event.target.value)}>
+          <option value="all">Mart and cooking</option><option value="MART">Mart</option><option value="KITCHEN">Cooking</option>
+        </select>
         {!isDemo && <>
           <select className="select-small" aria-label="Role" value={role} onChange={(event) => setRole(event.target.value)}>
             <option value="all">Any role</option><option value="ADMIN">Admin</option><option value="MANAGER">Manager</option><option value="CASHIER">Cashier</option>
@@ -103,16 +107,17 @@ export default function AccountsPage({ kind, onNotice }: { kind: "staff" | "demo
             <option value="all">Any shop</option>{overview?.shops.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </>}
-        {filtered && <button className="button button-outline" onClick={() => { setSearch(""); setStatus("all"); setRole("all"); setShop("all"); }}>Clear</button>}
+        {filtered && <button className="button button-outline" onClick={() => { setSearch(""); setStatus("all"); setRole("all"); setShop("all"); setType("all"); }}>Clear</button>}
       </div>
       {problem && <p className="report-error" role="alert">{problem}</p>}
       {!overview && !problem && <div className="loading-banner"><span />Loading…</div>}
       {overview && <div className="table-scroll"><table className="data-table">
-        <thead><tr><th>USER</th>{!isDemo && <th>SHOP</th>}<th>STATUS</th><th>DEVICE</th><th>VOICE THIS HOUR</th><th>TEXT THIS HOUR</th><th>ALL TIME</th><th></th></tr></thead>
+        <thead><tr><th>USER</th>{!isDemo && <th>SHOP</th>}<th>TYPE</th><th>STATUS</th><th>DEVICE</th><th>VOICE THIS HOUR</th><th>TEXT THIS HOUR</th><th>ALL TIME</th><th></th></tr></thead>
         <tbody>{rows.map((account) => <tr key={account.id}>
           <td><a className="control-name" href={`#${account.id}`}>{account.name}</a>
             {!isDemo && <small className="control-sub">{account.email}</small>}</td>
           {!isDemo && <td>{overview.shops.find((item) => item.id === account.shopId)?.name ?? "–"}<small className="control-sub">{account.isSuperAdmin ? "super admin" : account.role.toLowerCase()}</small></td>}
+          <td>{businessTypeNames[account.businessType]}</td>
           <td>{!account.isActive ? <span className="status-pill status-muted"><span />Switched off</span>
             : account.isLive ? <span className="status-pill"><span />Live now</span>
               : account.lastSeenAt ? dateTime(account.lastSeenAt) : "Never opened"}</td>

@@ -27,3 +27,9 @@ export function allowedFeatures(user: { role: AppRole; isSuperAdmin: boolean; fe
   const chosen = parseFeatures(user.features);
   return roleFeatures[user.role].filter((feature) => !chosen || chosen.includes(feature));
 }
+
+export const PAGE_NAMES = [
+  "Dashboard", "Sales", "Products", "Customers", "Orders", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports",
+  "Settings", "Categories", "Raw materials", "Recipes", "Profit", "Accounts", "Demo users", "Activity log",
+] as const;
+export type PageName = (typeof PAGE_NAMES)[number];

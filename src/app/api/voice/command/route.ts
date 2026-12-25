@@ -84,7 +84,7 @@ export async function POST(request: Request) {
     );
     status = 200;
     // Later steps may depend on earlier ones, so the browser asks for them one at a time.
-    return Response.json({ ...result, nextSteps: parsed.more });
+    return Response.json({ ...result, nextSteps: [...("nextSteps" in result ? result.nextSteps : []), ...parsed.more] });
   } catch (error) {
     if (counted && error instanceof VoiceGatewayError && error.status >= 500) await giveBackCommand(counted.id);
     const response = voiceErrorResponse(error);

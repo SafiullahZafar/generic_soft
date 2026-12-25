@@ -6,9 +6,11 @@ import {
   Banknote,
   BarChart3,
   Bell,
+  Carrot,
   CalendarDays,
   Check,
   ChevronRight,
+  CookingPot,
   Clock3,
   CreditCard,
   Download,
@@ -28,6 +30,7 @@ import {
   ShoppingCart,
   SlidersHorizontal,
   Tag,
+  TrendingUp,
   Upload,
   Users,
   Wallet,
@@ -50,13 +53,18 @@ import {
 } from "recharts";
 import { FormEvent, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import type { Prisma } from "@prisma/client";
+import type { BusinessType, Prisma } from "@prisma/client";
 import { calculateOrderTotals, decimal, money as roundMoney } from "@/lib/decimal-math";
 import CustomerWorkspace from "./customers/customer-workspace";
-import type { AppRole, Feature } from "@/lib/access";
+import type { AppRole, Feature, PageName } from "@/lib/access";
 import AccountsPage from "./control/accounts-page";
 import ActivityPage from "./control/activity-page";
+import MaterialsPage from "./kitchen/materials-page";
+import { quantityText } from "./kitchen/shared";
+import RecipesPage from "./kitchen/recipes-page";
 import Presence from "./presence";
+import { PhotoField, ProductPicture, savePhoto } from "./product-picture";
+import ProfitPage from "./profit/profit-page";
 import VoiceAliasSettings from "./voice/voice-settings";
 import VoiceAssistant, { type VoiceLanguage } from "./voice/voice-assistant";
 
@@ -72,6 +80,8 @@ type Product = {
   reorderLevel: number;
   unit: "KG" | "PIECE" | "LITER";
   emoji: string;
+  /** Cooked from raw materials: cost and stock come from its recipe. */
+  madeToOrder: boolean;
   aliases: string[];
 };
 
@@ -108,6 +118,7 @@ type ApiProduct = {
   reorderLevel: string | number;
   unit: "KG" | "PIECE" | "LITER";
   image: string | null;
+  madeToOrder: boolean;
   category: { name: string };
   aliases: { alias: string }[];
 };
@@ -115,7 +126,8 @@ type ProductCategory = { id: number; name: string; productCount: number };
 type ApiCategory = { id: number; name: string; _count: { products: number } };
 
 type DashboardData = {
-  today: { sales: string; expenses: string; costOfGoods: string; totalOrders: number; products: number; lowStock: number };
+  today: { sales: string; expenses: string; costOfGoods: string; netProfit: string; totalOrders: number; products: number; lowStock: number };
+  lowMaterials: { id: number; name: string; unit: Product["unit"]; stock: string }[];
   series: { date: string; sales: string; expenses: string }[];
   topProducts: { name: string; units: string; sales: string }[];
   categories: { name: string; sales: string }[];
@@ -177,7 +189,9 @@ type ApiReport = {
   summary: {
     orders: number;
     grossRevenue: string;
+    tax: string;
     estimatedProfit: string;
+    waste: string;
     purchases: string;
     expenseTotal: string;
     costOfGoods: string;
@@ -216,10 +230,9 @@ type Purchase = {
 type StockMovement = { id: string; productId: number; productName: string; type: string; quantity: number; reason: string; note: string; user: string; createdAt: string };
 type ExpenseCategory = { id: number; name: string; isSystem: boolean };
 type Expense = { id: string; date: string; categoryId: number; categoryName: string; amount: number; paymentMethod: string; description: string; receiptUrl: string | null; recurring: boolean };
-type StoreSettings = { businessName: string; address: string | null; phone: string | null; currency: string; taxRate: number; logoUrl: string | null };
+type StoreSettings = { businessName: string; address: string | null; phone: string | null; currency: string; taxRate: number; logoUrl: string | null; businessType: BusinessType };
 type SignedInUser = { name: string; role: AppRole; isDemo: boolean; isSuperAdmin: boolean; features: Feature[] };
-type SuperAdminPage = "Accounts" | "Demo users" | "Activity log";
-export type Page = "Dashboard" | "Sales" | "Products" | "Customers" | "Orders" | "Inventory" | "Purchases" | "Suppliers" | "Expenses" | "Reports" | "Settings" | "Categories" | SuperAdminPage;
+export type Page = PageName;
 
 const pageRoutes: Record<Page, string> = {
   Dashboard: "/dashboard",
@@ -234,6 +247,9 @@ const pageRoutes: Record<Page, string> = {
   Expenses: "/expenses",
   Reports: "/reports",
   Settings: "/settings",
+  "Raw materials": "/raw-materials",
+  Recipes: "/recipes",
+  Profit: "/profit",
   Accounts: "/accounts",
   "Demo users": "/demo-users",
   "Activity log": "/activity",
@@ -242,6 +258,10 @@ const pageRoutes: Record<Page, string> = {
 const pageForRoute = Object.fromEntries(
   Object.entries(pageRoutes).map(([page, route]) => [route, page]),
 ) as Record<string, Page>;
+
+function clearHash() {
+  window.location.hash = "";
+}
 
 const voicePreferenceEvent = "pos-voice-preference-change";
 function subscribeVoicePreferences(onChange: () => void) {
@@ -266,10 +286,15 @@ function getDefaultSpeakReplies() { return false; }
 function getDefaultAutoSave() { return true; }
 
 const rolePages: Record<AppRole, Page[]> = {
-  ADMIN: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Categories", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports", "Settings"],
-  MANAGER: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports"],
+  ADMIN: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Categories", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports", "Settings", "Raw materials", "Recipes", "Profit"],
+  MANAGER: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports", "Raw materials", "Recipes", "Profit"],
   CASHIER: ["Dashboard", "Sales", "Products", "Customers", "Orders"],
 };
+
+/** Pages that come with a more general access right instead of having their own. */
+const pageFeature: Partial<Record<Page, Feature>> = { "Raw materials": "Inventory", Recipes: "Products", Profit: "Reports" };
+/** A dish is cooked when it is ordered, so the counter never refuses it. */
+const sellable = (product: Product) => product.madeToOrder ? Infinity : product.stock;
 
 const initialProducts: Product[] = [];
 const initialSuppliers: Supplier[] = [];
@@ -289,6 +314,7 @@ const fromApiProduct = (product: ApiProduct): Product => ({
   stock: Number(product.stock),
   unit: product.unit,
   emoji: product.image ?? "📦",
+  madeToOrder: product.madeToOrder,
   aliases: product.aliases.map((alias) => alias.alias),
 });
 const fromApiSupplier = (supplier: ApiSupplier): Supplier => ({
@@ -496,6 +522,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     currency: "USD",
     taxRate: 0,
     logoUrl: null,
+    businessType: "MART",
   });
   const [databaseRole, setDatabaseRole] = useState<AppRole | null>(null);
   const [account, setAccount] = useState<SignedInUser | null>(null);
@@ -544,6 +571,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [connectionError, setConnectionError] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
+  const [voiceChanges, setVoiceChanges] = useState(0);
   const [workspaceLoading, setWorkspaceLoading] = useState(false);
   const [workspaceError, setWorkspaceError] = useState("");
   const [dashboardError, setDashboardError] = useState("");
@@ -563,6 +591,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [mobileMenu, setMobileMenu] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [draftCategory, setDraftCategory] = useState("");
+  const [draftPhoto, setDraftPhoto] = useState("");
   const [draftPrice, setDraftPrice] = useState("");
   const [draftStock, setDraftStock] = useState("");
   const [draftUnit, setDraftUnit] = useState<Product["unit"]>("PIECE");
@@ -635,7 +664,10 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const cartSubtotal = cartTotals.subtotal;
   const tax = cartTotals.tax;
   const cartTotal = cartTotals.total;
-  const lowStock = products.filter((product) => product.stock <= product.reorderLevel).length;
+  const kitchen = storeSettings.businessType === "KITCHEN";
+  const stockedProducts = products.filter((product) => !product.madeToOrder);
+  const lowMaterials = kitchen ? dashboardData?.lowMaterials ?? [] : [];
+  const lowStock = stockedProducts.filter((product) => product.stock <= product.reorderLevel).length;
   const totalExpenses = dashboardData?.today.expenses ?? "0.00";
   const totalPurchases = purchases.filter((purchase) => purchase.status !== "CANCELLED").reduce((sum, purchase) => sum + purchase.total, 0);
   const filteredPurchases = purchases.filter((purchase) =>
@@ -661,7 +693,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     product.name.toLowerCase().includes(tableSearch.toLowerCase()),
   );
   const filteredOrders = orders.filter((order) => `${order.id} ${order.payment} ${order.status} ${order.items.map((item) => item.name).join(" ")}`.toLowerCase().includes(tableSearch.toLowerCase()));
-  const filteredInventoryProducts = products.filter((product) => `${product.name} ${product.sku ?? ""} ${product.category}`.toLowerCase().includes(tableSearch.toLowerCase()));
+  const filteredInventoryProducts = stockedProducts.filter((product) => `${product.name} ${product.sku ?? ""} ${product.category}`.toLowerCase().includes(tableSearch.toLowerCase()));
   const inventoryProductsPageCount = Math.max(1, Math.ceil(filteredInventoryProducts.length / 10));
   const inventoryProductsCurrentPage = Math.min(pageNumber, inventoryProductsPageCount);
   const visibleInventoryProducts = filteredInventoryProducts.slice((inventoryProductsCurrentPage - 1) * 10, inventoryProductsCurrentPage * 10);
@@ -711,8 +743,9 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const canOpen = useCallback((target: Page) => {
     if (!account) return true;
     if (target === "Accounts" || target === "Demo users" || target === "Activity log") return account.isSuperAdmin;
-    return rolePages[account.role].includes(target) && (target === "Dashboard" || account.features.includes(target));
-  }, [account]);
+    if ((target === "Raw materials" || target === "Recipes") && storeSettings.businessType !== "KITCHEN") return false;
+    return rolePages[account.role].includes(target) && (target === "Dashboard" || account.features.includes(pageFeature[target] ?? target as Feature));
+  }, [account, storeSettings.businessType]);
   const profileRoleLabel = account?.isSuperAdmin ? "Super admin" : account?.isDemo ? "Demo" : databaseRole ? `${databaseRole[0]}${databaseRole.slice(1).toLowerCase()}` : "Store manager";
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -927,7 +960,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       return;
     }
     // From one opened account back to the list: only the part after "#" changes.
-    if (nextPage === page && window.location.hash) window.location.hash = "";
+    if (nextPage === page && window.location.hash) clearHash();
     else router.push(pageRoutes[nextPage]);
     setMobileMenu(false);
     if (nextPage === "Reports" && databaseConnected) {
@@ -1008,11 +1041,15 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     }
   }
 
-  async function openDemo() {
+  async function openDemo(type: BusinessType) {
     setConnecting(true);
     setConnectionError("");
     try {
-      const { user } = await apiRequest<{ user: SignedInUser }>("/api/auth/demo", { method: "POST" });
+      const { user } = await apiRequest<{ user: SignedInUser }>("/api/auth/demo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type }),
+      });
       setWorkspaceLoading(true);
       await loadWorkspace(user);
     } catch (error) {
@@ -1039,8 +1076,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       setProfileName("");
       setSettingsLogo(null);
       setLoginLogoAvailable(false);
-      setStoreSettings({ businessName: "", address: "", phone: "", currency: "USD", taxRate: 0, logoUrl: null });
-      setSettingsDraft({ businessName: "", address: "", phone: "", currency: "USD", taxRate: 0, logoUrl: null });
+      setStoreSettings({ businessName: "", address: "", phone: "", currency: "USD", taxRate: 0, logoUrl: null, businessType: "MART" });
+      setSettingsDraft({ businessName: "", address: "", phone: "", currency: "USD", taxRate: 0, logoUrl: null, businessType: "MART" });
       setTotalOrderCount(0);
       setDashboardData(null);
       setReportData(null);
@@ -1115,7 +1152,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       await loadDashboardData(chartPeriod);
       setSelectedOrder({ ...order, status: "Refunded" });
       setDialog("order");
-      addNotice("Order refunded and inventory restored.");
+      addNotice(kitchen ? "Order refunded." : "Order refunded and inventory restored.");
     } catch (error) {
       addNotice(error instanceof Error ? error.message : "Unable to refund order.");
     }
@@ -1139,19 +1176,19 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   }
 
   function addToCart(product: Product) {
-    if (product.stock <= 0) {
+    if (sellable(product) <= 0) {
       addNotice("This item is out of stock.");
       return;
     }
     setCart((current) => {
       const existing = current.find((line) => line.product.id === product.id);
-      if (existing && existing.quantity >= product.stock) {
+      if (existing && existing.quantity >= sellable(product)) {
         addNotice("You’ve reached the available stock for this item.");
         return current;
       }
       return existing
         ? current.map((line) => line.product.id === product.id ? { ...line, quantity: line.quantity + 1 } : line)
-        : [...current, { product, quantity: product.stock < 1 ? product.stock : 1 }];
+        : [...current, { product, quantity: Math.min(1, sellable(product)) }];
     });
   }
 
@@ -1160,7 +1197,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     const line = cart.find((item) => item.product.id === productId);
     if (!line) return;
     if (!Number.isFinite(nextQuantity) || nextQuantity <= 0 ||
-      (line.product.unit === "PIECE" && !Number.isInteger(nextQuantity)) || nextQuantity > line.product.stock) {
+      (line.product.unit === "PIECE" && !Number.isInteger(nextQuantity)) || nextQuantity > sellable(line.product)) {
       setCartQuantityDraft((current) => {
         const next = { ...current };
         delete next[productId];
@@ -1186,7 +1223,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       if (line.product.id !== productId) return [line];
       const quantity = line.quantity + change;
       if (quantity <= 0) return [];
-      if ((line.product.unit === "PIECE" && !Number.isInteger(quantity)) || quantity > line.product.stock) {
+      if ((line.product.unit === "PIECE" && !Number.isInteger(quantity)) || quantity > sellable(line.product)) {
         addNotice("You’ve reached the available stock for this item.");
         return [line];
       }
@@ -1201,6 +1238,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     setDraftPrice(product ? String(product.price) : "");
     setDraftStock(product ? String(product.stock) : "");
     setDraftUnit(product?.unit ?? "PIECE");
+    setDraftPhoto("");
     setDraftCostPrice(product ? String(product.costPrice) : "");
     setDraftReorderLevel(product ? String(product.reorderLevel) : "5");
     setFormError("");
@@ -1235,13 +1273,30 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
           }),
         });
         const saved = fromApiProduct(savedProduct);
-        setProducts((current) => editingProduct
-          ? current.map((product) => product.id === editingProduct.id ? saved : product)
-          : [...current, saved]);
+        const show = (product: Product) => setProducts((current) => current.some((item) => item.id === product.id)
+          ? current.map((item) => item.id === product.id ? product : item)
+          : [...current, product]);
+        show(saved);
+        if (draftPhoto) {
+          // If only the photo fails, saving again must change this product and not add a second one.
+          setEditingProduct(saved);
+          show({ ...saved, emoji: await savePhoto(saved.id, draftPhoto) });
+        }
         setDialog(null);
         addNotice(editingProduct ? "Product updated." : "Product added.");
     } catch (error) {
         setFormError(error instanceof Error ? error.message : "Unable to save product.");
+    }
+  }
+
+  /** After a change to raw materials or recipes, which decide the cost and stock of dishes. */
+  async function refreshKitchen() {
+    try {
+      await refreshInventoryData();
+      const { categories: savedCategories } = await apiRequest<{ categories: ApiCategory[] }>("/api/categories");
+      setProductCategories(savedCategories.map((item) => ({ id: item.id, name: item.name, productCount: item._count.products })));
+    } catch (error) {
+      addNotice(error instanceof Error ? error.message : "Saved, but the page could not refresh.");
     }
   }
 
@@ -1272,10 +1327,22 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       })));
       setOrders(orderBody.orders.map(fromApiOrder));
       setOrdersTotalCount(orderBody.totalCount);
+      const { settings } = await apiRequest<{ settings: StoreSettings }>("/api/settings");
+      const savedSettings = { ...settings, taxRate: Number(settings.taxRate) };
+      setStoreSettings(savedSettings);
+      setSettingsDraft(savedSettings);
+      // The kitchen and profit pages load their own figures when they open.
+      setVoiceChanges((count) => count + 1);
       if (canOpen("Inventory")) await refreshInventoryData();
+      if (canOpen("Purchases") || canOpen("Suppliers")) await refreshPurchasingData();
+      if (page === "Reports" && reportKind !== "Receivables") void loadReportData(reportPeriod, reportFrom, reportTo);
       if (canOpen("Expenses")) {
-        const expenseBody = await apiRequest<{ expenses: ApiExpense[] }>("/api/expenses");
+        const [expenseBody, expenseCategoryBody] = await Promise.all([
+          apiRequest<{ expenses: ApiExpense[] }>("/api/expenses"),
+          apiRequest<{ categories: ExpenseCategory[] }>("/api/expense-categories"),
+        ]);
         setExpenses(expenseBody.expenses.map(fromApiExpense));
+        setExpenseCategories(expenseCategoryBody.categories);
       }
     } catch (error) {
       addNotice(error instanceof Error ? error.message : "Saved, but the page could not refresh.");
@@ -1732,7 +1799,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
               ? [["Product", "SKU", "Category", "Quantity", "Unit cost", "Stock value"], ...(reportData?.stockValuation ?? []).map((product) => [
                 product.name, product.sku, product.category, String(product.quantity), String(product.unitCost), String(product.value),
               ])]
-              : [["Metric", "Amount"], ["Revenue", String(reportRevenue)], ["Cost of goods", String(reportData?.summary.costOfGoods ?? 0)], ["Expenses", String(reportData?.summary.expenseTotal ?? 0)], ["Net profit", String(reportData?.summary.netProfit ?? 0)]];
+              : [["Metric", "Amount"], ["Revenue", String(reportRevenue)], ["Tax", String(reportData?.summary.tax ?? 0)], ["Cost of goods", String(reportData?.summary.costOfGoods ?? 0)], ["Wasted or lost", String(reportData?.summary.waste ?? 0)], ["Expenses", String(reportData?.summary.expenseTotal ?? 0)], ["Net profit", String(reportData?.summary.netProfit ?? 0)]];
     const csv = rows.map((row) => row.map((field) => `"${field.replaceAll('"', '""')}"`).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
     const link = document.createElement("a");
@@ -1750,12 +1817,15 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     { name: "Sales", icon: ShoppingBag, section: "WORKSPACE" },
     { name: "Orders", icon: FileText, section: "WORKSPACE" },
     { name: "Products", icon: Package, section: "WORKSPACE" },
+    { name: "Recipes", icon: CookingPot, section: "WORKSPACE" },
+    { name: "Raw materials", icon: Carrot, section: "WORKSPACE" },
     { name: "Customers", icon: Users, section: "WORKSPACE" },
     { name: "Categories", icon: Tag, section: "WORKSPACE" },
     { name: "Inventory", icon: Activity, section: "WORKSPACE" },
     { name: "Purchases", icon: ShoppingCart, section: "WORKSPACE" },
     { name: "Suppliers", icon: Users, section: "WORKSPACE" },
     { name: "Expenses", icon: Wallet, section: "WORKSPACE" },
+    { name: "Profit", icon: TrendingUp, section: "MANAGE" },
     { name: "Reports", icon: BarChart3, section: "MANAGE" },
     { name: "Settings", icon: Settings, section: "MANAGE" },
   ];
@@ -1763,8 +1833,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
 
   function renderNavigation(mobile = false) {
     const mobilePages: Record<AppRole, Page[]> = {
-      ADMIN: ["Dashboard", "Sales", "Products", "Reports", "Settings"],
-      MANAGER: ["Dashboard", "Sales", "Products", "Reports", "Expenses"],
+      ADMIN: ["Dashboard", "Sales", kitchen ? "Raw materials" : "Products", kitchen ? "Recipes" : "Reports", "Profit"],
+      MANAGER: ["Dashboard", "Sales", kitchen ? "Raw materials" : "Products", "Profit", "Expenses"],
       CASHIER: ["Dashboard", "Sales", "Products", "Customers", "Orders"],
     };
     const shown = mobile
@@ -1812,7 +1882,10 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         {(connectionError || workspaceError) && <p className="connection-error" role="alert">{connectionError || workspaceError}</p>}
         <button className="button button-accent auth-submit" disabled={connecting}>{connecting ? "Signing in…" : "Sign in"}</button>
         {demoAvailable && <div className="auth-demo">
-          <button type="button" className="button button-outline auth-submit" disabled={connecting} onClick={() => void openDemo()}>Try the demo</button>
+          <div className="demo-choices">
+            <button type="button" className="button button-outline auth-submit" disabled={connecting} onClick={() => void openDemo("MART")}>Try mart demo</button>
+            <button type="button" className="button button-outline auth-submit" disabled={connecting} onClick={() => void openDemo("KITCHEN")}>Try cooking demo</button>
+          </div>
           <small>No account needed. You get your own private demo shop in this browser.</small>
         </div>}
       </form>
@@ -1845,7 +1918,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             <div className="stats-grid">
               <button className="stat-card stat-card-primary" onClick={() => navigate("Orders")}><span className="stat-heading"><span>Today’s sales</span><span className="stat-icon dark-stat-icon"><Wallet size={17} /></span></span><span className="stat-value">{money(todaySales)}</span><span className="stat-note">Completed sales less refunds</span></button>
               <button className="stat-card" onClick={() => navigate("Expenses")} disabled={databaseRole === "CASHIER"}><span className="stat-heading"><span>Today’s expenses</span><span className="stat-icon"><Wallet size={17} /></span></span><span className="stat-value">{money(totalExpenses)}</span><span className="stat-note">Recorded today</span></button>
-              <button className="stat-card" onClick={() => navigate("Reports")} disabled={databaseRole === "CASHIER"}><span className="stat-heading"><span>Net profit today</span><span className="stat-icon"><BarChart3 size={17} /></span></span><span className="stat-value">{money(decimal(todaySales).minus(dashboardData?.today.costOfGoods ?? 0).minus(totalExpenses))}</span><span className="stat-note">Sales less cost of goods and expenses</span></button>
+              <button className="stat-card" onClick={() => navigate("Reports")} disabled={databaseRole === "CASHIER"}><span className="stat-heading"><span>Net profit today</span><span className="stat-icon"><BarChart3 size={17} /></span></span><span className="stat-value">{money(dashboardData?.today.netProfit ?? 0)}</span><span className="stat-note">After tax, costs, waste and expenses</span></button>
               <button className="stat-card" onClick={() => navigate("Orders")}><span className="stat-heading"><span>Total orders</span><span className="stat-icon"><ShoppingCart size={17} /></span></span><span className="stat-value">{dashboardData?.today.totalOrders ?? 0}</span><span className="stat-note">All recorded orders</span></button>
               <button className="stat-card" onClick={() => navigate("Products")}><span className="stat-heading"><span>Total products</span><span className="stat-icon"><Package size={17} /></span></span><span className="stat-value">{dashboardData?.today.products ?? products.length}</span><span className="stat-note">Active products</span></button>
               <button className="stat-card" onClick={() => navigate(databaseRole === "CASHIER" ? "Products" : "Inventory")}><span className="stat-heading"><span>Low stock</span><span className="stat-icon"><Activity size={17} /></span></span><span className="stat-value">{dashboardData?.today.lowStock ?? lowStock}<span className="stat-unit"> items</span></span><span className="stat-note">At or below reorder level</span></button>
@@ -1868,7 +1941,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
 
             <div className="dashboard-bottom">
               <section className="panel top-products-panel"><div className="panel-heading"><div><p className="eyebrow">FAN FAVORITES</p><h2>Top-selling products</h2></div><button className="text-link" onClick={() => navigate("Products")}>View all <ArrowUpRight size={14} /></button></div>
-                <div className="top-product-list">{(dashboardData?.topProducts ?? []).map((item, index) => { const product = productByName.get(item.name); return <div className="top-product" key={item.name}><span className={`product-thumb thumb-${index % 4}`}>{product?.emoji ?? "📦"}</span><span className="top-product-name"><strong>{item.name}</strong><small>{product?.category ?? ""}</small></span><div className="product-sales"><strong>{item.units} sold</strong><small>{money(item.sales)}</small></div><span className="product-rank">{String(index + 1).padStart(2, "0")}</span></div>; })}{!dashboardData?.topProducts.length && <div className="empty-state"><Package size={22} /><strong>No product sales</strong><span>Product rankings appear after a sale.</span></div>}</div>
+                <div className="top-product-list">{(dashboardData?.topProducts ?? []).map((item, index) => { const product = productByName.get(item.name); return <div className="top-product" key={item.name}><span className={`product-thumb thumb-${index % 4}`}><ProductPicture image={product?.emoji ?? "📦"} /></span><span className="top-product-name"><strong>{item.name}</strong><small>{product?.category ?? ""}</small></span><div className="product-sales"><strong>{item.units} sold</strong><small>{money(item.sales)}</small></div><span className="product-rank">{String(index + 1).padStart(2, "0")}</span></div>; })}{!dashboardData?.topProducts.length && <div className="empty-state"><Package size={22} /><strong>No product sales</strong><span>Product rankings appear after a sale.</span></div>}</div>
               </section>
               <section className="panel recent-orders-panel"><div className="panel-heading"><div><p className="eyebrow">JUST CAME IN</p><h2>Recent orders</h2></div><button className="text-link" onClick={() => navigate("Orders")}>View all <ArrowUpRight size={14} /></button></div>
                 <div className="recent-order-list">{orders.slice(0, 4).map((order) => <button className="recent-order" key={order.id} onClick={() => { setSelectedOrder(order); setDialog("order"); }}><span className="recent-order-icon"><ShoppingBag size={15} /></span><span className="recent-order-copy"><strong>{order.id}</strong><small>{order.date}</small></span><strong className="recent-order-total">{money(order.total)}</strong><ChevronRight size={15} className="recent-chevron" /></button>)}{orders.length === 0 && <div className="empty-state"><ShoppingBag size={22} /><strong>No orders yet</strong><span>New orders will appear here.</span></div>}</div>
@@ -1876,7 +1949,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             </div>
             <div className={`dashboard-operations-row ${databaseRole === "CASHIER" ? "dashboard-operations-single" : ""}`}>
               <section className="panel dashboard-alert-panel"><div className="panel-heading"><div><p className="eyebrow">REPLENISHMENT</p><h2>Low-stock alerts</h2></div><button className="text-link" onClick={() => navigate(databaseRole === "CASHIER" ? "Products" : "Inventory")}>Review stock <ArrowUpRight size={14} /></button></div>
-                <div className="dashboard-alert-list">{products.filter((product) => product.stock <= product.reorderLevel).slice(0, 5).map((product) => <div className="dashboard-alert-item" key={product.id}><span className="product-thumb">{product.emoji}</span><span><strong>{product.name}</strong><small>Reorder at {product.reorderLevel} units</small></span><b className={product.stock === 0 ? "stock-zero" : "stock-low"}>{product.stock === 0 ? "Out" : `${product.stock} left`}</b></div>)}{lowStock === 0 && <div className="dashboard-empty-line">All products are above their reorder levels.</div>}</div>
+                <div className="dashboard-alert-list">{lowMaterials.slice(0, 5).map((material) => <div className="dashboard-alert-item" key={`material-${material.id}`}><span className="product-thumb"><Carrot size={17} /></span><span><strong>{material.name}</strong><small>Raw material</small></span><b className={Number(material.stock) <= 0 ? "stock-zero" : "stock-low"}>{Number(material.stock) <= 0 ? "Finished" : `${quantityText(material.stock, material.unit)} left`}</b></div>)}{stockedProducts.filter((product) => product.stock <= product.reorderLevel).slice(0, 5).map((product) => <div className="dashboard-alert-item" key={product.id}><span className="product-thumb"><ProductPicture image={product.emoji} /></span><span><strong>{product.name}</strong><small>Reorder at {product.reorderLevel} units</small></span><b className={product.stock === 0 ? "stock-zero" : "stock-low"}>{product.stock === 0 ? "Out" : `${product.stock} left`}</b></div>)}{lowStock + lowMaterials.length === 0 && <div className="dashboard-empty-line">All products are above their reorder levels.</div>}</div>
               </section>
               {databaseRole !== "CASHIER" && <section className="panel dashboard-expense-panel"><div className="panel-heading"><div><p className="eyebrow">OPERATING COSTS</p><h2>Expenses in period</h2></div><button className="text-link" onClick={() => navigate("Expenses")}>View expenses <ArrowUpRight size={14} /></button></div><div className="dashboard-expense-total">{money(dashboardData?.period.expenses ?? 0)}</div><span className="dashboard-expense-caption">{chartPeriod}</span></section>}
             </div>
@@ -1887,15 +1960,15 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             <div className="pos-layout"><section className="pos-catalog">
               <div className="pos-search-row"><label className="search-field"><Search size={17} /><input placeholder="Search products..." value={productSearch} onChange={(event) => setProductSearch(event.target.value)} /><kbd>⌘ K</kbd></label><button className="button button-outline"><SlidersHorizontal size={15} />Filter</button></div>
               <div className="category-tabs">{categories.map((item) => <button className={category === item ? "category-tab active" : "category-tab"} key={item} onClick={() => setCategory(item)}>{item}</button>)}</div>
-              <div className="pos-product-grid">{visibleProducts.map((product, index) => <button className={`pos-product ${product.stock === 0 ? "pos-product-disabled" : ""}`} key={product.id} onClick={() => addToCart(product)} disabled={product.stock === 0}><span className={`pos-product-image thumb-${index % 4}`}>{product.emoji}<span className="add-product-icon"><Plus size={15} /></span></span><span className="pos-product-info"><strong>{product.name}</strong><small>{product.category} <span>·</span> {product.stock} in stock</small><b>{money(product.price)}</b></span></button>)}</div>
+              <div className="pos-product-grid">{visibleProducts.map((product, index) => <button className={`pos-product ${sellable(product) === 0 ? "pos-product-disabled" : ""}`} key={product.id} onClick={() => addToCart(product)} disabled={sellable(product) === 0}><span className={`pos-product-image thumb-${index % 4}`}><ProductPicture image={product.emoji} /><span className="add-product-icon"><Plus size={15} /></span></span><span className="pos-product-info"><strong>{product.name}</strong><small>{product.category} <span>·</span> {product.madeToOrder ? product.stock > 0 ? `can make ${product.stock}` : "materials low" : `${product.stock} in stock`}</small><b>{money(product.price)}</b></span></button>)}</div>
               {visibleProducts.length === 0 && <div className="empty-state"><Search size={24} /><strong>No products match</strong><span>Try a different name or category.</span></div>}
             </section>
             <aside className="cart-panel"><div className="cart-heading"><div><p className="eyebrow">CURRENT SALE</p><h2>Order details</h2></div><span className="cart-count">{cart.reduce((sum, item) => sum + item.quantity, 0)} items</span></div><label className="customer-select"><span className="customer-avatar"><Users size={15} /></span><span><strong>Customer</strong><small>Required for credit sales</small></span><select aria-label="Select customer for sale" value={selectedCustomerId} onChange={(event) => setSelectedCustomerId(event.target.value)}><option value="">Walk-in</option>{customers.filter((customer) => !customer.archived).map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}</select></label>
-              <div className="cart-items">{cart.map(({ product, quantity }) => <div className="cart-item" key={product.id}><span className="cart-item-image">{product.emoji}</span><div className="cart-item-copy"><strong>{product.name}</strong><small>{money(product.price)} / {product.unit.toLowerCase()}</small><div className="quantity-control"><button aria-label={`Decrease ${product.name}`} onClick={() => updateQuantity(product.id, product.unit === "PIECE" ? -1 : -0.1)}><Minus size={12} /></button><input aria-label={`${product.name} quantity`} type="number" min={product.unit === "PIECE" ? "1" : "0.001"} step={product.unit === "PIECE" ? "1" : "0.001"} max={product.stock} value={cartQuantityDraft[product.id] ?? quantity} onChange={(event) => updateCartQuantityDraft(product.id, event.target.value)} onBlur={(event) => setCartQuantity(product.id, event.target.value)} /><button aria-label={`Increase ${product.name}`} onClick={() => updateQuantity(product.id, product.unit === "PIECE" ? 1 : 0.1)}><Plus size={12} /></button></div></div><div className="cart-item-total"><strong>{money(roundMoney(decimal(product.priceDecimal).mul(String(quantity))))}</strong><button className="remove-item" onClick={() => setCart((current) => current.filter((line) => line.product.id !== product.id))}>Remove</button></div></div>)}
+              <div className="cart-items">{cart.map(({ product, quantity }) => <div className="cart-item" key={product.id}><span className="cart-item-image"><ProductPicture image={product.emoji} /></span><div className="cart-item-copy"><strong>{product.name}</strong><small>{money(product.price)} / {product.unit.toLowerCase()}</small><div className="quantity-control"><button aria-label={`Decrease ${product.name}`} onClick={() => updateQuantity(product.id, product.unit === "PIECE" ? -1 : -0.1)}><Minus size={12} /></button><input aria-label={`${product.name} quantity`} type="number" min={product.unit === "PIECE" ? "1" : "0.001"} step={product.unit === "PIECE" ? "1" : "0.001"} max={product.madeToOrder ? undefined : product.stock} value={cartQuantityDraft[product.id] ?? quantity} onChange={(event) => updateCartQuantityDraft(product.id, event.target.value)} onBlur={(event) => setCartQuantity(product.id, event.target.value)} /><button aria-label={`Increase ${product.name}`} onClick={() => updateQuantity(product.id, product.unit === "PIECE" ? 1 : 0.1)}><Plus size={12} /></button></div></div><div className="cart-item-total"><strong>{money(roundMoney(decimal(product.priceDecimal).mul(String(quantity))))}</strong><button className="remove-item" onClick={() => setCart((current) => current.filter((line) => line.product.id !== product.id))}>Remove</button></div></div>)}
                 {cart.length === 0 && <div className="cart-empty"><span><ShoppingCart size={21} /></span><strong>Your cart is waiting</strong><p>Add a product to get started with this sale.</p></div>}
               </div>
-              <button className="discount-button" onClick={() => setDiscount(discount.isPositive() ? roundMoney(0) : roundMoney(cartSubtotal.times("0.1")))}><Tag size={15} />{discount.isPositive() ? "Remove 10% discount" : "Add a 10% discount"}<Plus size={14} /></button>
-              <div className="cart-summary"><div><span>Subtotal</span><strong>{money(cartSubtotal)}</strong></div><div><span>Discount</span><strong>{discount.isPositive() ? `−${money(discount)}` : "—"}</strong></div><div><span>Tax <small>({storeSettings.taxRate}%)</small></span><strong>{money(tax)}</strong></div><div className="cart-grand-total"><span>Total due</span><strong>{money(cartTotal)}</strong></div></div>
+              <button className="discount-button" onClick={() => setDiscount(discount.gt(0) ? roundMoney(0) : roundMoney(cartSubtotal.times("0.1")))}><Tag size={15} />{discount.gt(0) ? "Remove 10% discount" : "Add a 10% discount"}<Plus size={14} /></button>
+              <div className="cart-summary"><div><span>Subtotal</span><strong>{money(cartSubtotal)}</strong></div><div><span>Discount</span><strong>{discount.gt(0) ? `−${money(discount)}` : "—"}</strong></div><div><span>Tax <small>({storeSettings.taxRate}%)</small></span><strong>{money(tax)}</strong></div><div className="cart-grand-total"><span>Total due</span><strong>{money(cartTotal)}</strong></div></div>
               <button className="button button-accent checkout-button" disabled={cart.length === 0 || processingSale} onClick={() => setDialog("checkout")}>Continue to payment <ChevronRight size={17} /></button><p className="secure-note"><Check size={13} /> Secure checkout · Inventory updates automatically</p>
             </aside></div>
           </div>}
@@ -1907,7 +1980,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             <div className="products-summary-row"><div className="inventory-summary"><span className="inventory-icon"><Package size={18} /></span><span><strong>{products.length} products</strong><small>Across {categories.length - 1} categories</small></span></div><div className="inventory-summary"><span className="inventory-icon inventory-alert"><Activity size={18} /></span><span><strong>{lowStock} need attention</strong><small>At or below reorder level</small></span></div><div className="products-toolbar"><label className="search-field"><Search size={16} /><input placeholder="Search products..." value={tableSearch} onChange={(event) => { setTableSearch(event.target.value); setProductsPage(1); }} /></label><select className="select-small" aria-label="Filter by category" value={category} onChange={(event) => { setCategory(event.target.value); setProductsPage(1); }}><option>All items</option>{productCategories.map((item) => <option key={item.id}>{item.name}</option>)}</select><select className="select-small" aria-label="Sort products" onChange={(event) => setProducts((current) => [...current].sort((a, b) => event.target.value === "price" ? a.price - b.price : a.name.localeCompare(b.name)))}><option value="name">Name A–Z</option><option value="price">Price: low to high</option></select></div></div>
             <section className="panel products-table-panel"><div className="panel-heading"><div><p className="eyebrow">PRODUCT CATALOG</p><h2>All products <span className="heading-count">{products.length}</span></h2></div><button className="icon-button tiny" aria-label="More product actions"><Ellipsis size={18} /></button></div>
               <div className="table-scroll"><table className="data-table product-table"><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>PRICE</th><th>IN STOCK</th><th>STATUS</th><th></th></tr></thead><tbody>
-                {visibleProductsRows.map((product, index) => <tr key={product.id}><td><span className="product-cell"><span className={`product-thumb thumb-${index % 4}`}>{product.emoji}</span><span><strong>{product.name}</strong><small>{product.sku ?? `SKU-${String(product.id).padStart(4, "0")}`}</small></span></span></td><td><span className="category-label">{product.category}</span></td><td className="amount-cell">{money(product.price)} / {product.unit.toLowerCase()}</td><td><span className={product.stock <= product.reorderLevel ? "stock-low" : ""}>{product.stock} {product.unit.toLowerCase()}</span></td><td><span className={`status-pill ${product.stock === 0 ? "status-muted" : product.stock <= product.reorderLevel ? "status-low" : ""}`}><span />{product.stock === 0 ? "Out of stock" : product.stock <= product.reorderLevel ? "Low stock" : "In stock"}</span></td><td>{databaseRole !== "CASHIER" && <div className="row-actions"><button className="icon-button tiny" aria-label={`Edit ${product.name}`} onClick={() => startProductEdit(product)}><Settings size={15} /></button><button className="icon-button tiny delete-button" aria-label={`Delete ${product.name}`} onClick={() => { setEditingProduct(product); setDialog("delete-product"); }}><X size={16} /></button></div>}</td></tr>)}
+                {visibleProductsRows.map((product, index) => <tr key={product.id}><td><span className="product-cell"><span className={`product-thumb thumb-${index % 4}`}><ProductPicture image={product.emoji} /></span><span><strong>{product.name}</strong><small>{product.sku ?? `SKU-${String(product.id).padStart(4, "0")}`}</small></span></span></td><td><span className="category-label">{product.category}</span></td><td className="amount-cell">{money(product.price)} / {product.unit.toLowerCase()}</td><td><span className={product.stock <= product.reorderLevel ? "stock-low" : ""}>{product.madeToOrder ? `can make ${product.stock}` : `${product.stock} ${product.unit.toLowerCase()}`}</span></td><td><span className={`status-pill ${product.stock === 0 ? "status-muted" : product.stock <= product.reorderLevel ? "status-low" : ""}`}><span />{product.madeToOrder ? product.stock > 0 ? "Cooked to order" : "Materials low" : product.stock === 0 ? "Out of stock" : product.stock <= product.reorderLevel ? "Low stock" : "In stock"}</span></td><td>{databaseRole !== "CASHIER" && <div className="row-actions"><button className="icon-button tiny" aria-label={`Edit ${product.name}`} onClick={() => startProductEdit(product)}><Settings size={15} /></button><button className="icon-button tiny delete-button" aria-label={`Delete ${product.name}`} onClick={() => { setEditingProduct(product); setDialog("delete-product"); }}><X size={16} /></button></div>}</td></tr>)}
               </tbody></table></div>{products.length === 0 ? <div className="empty-state"><Package size={24} /><strong>Your catalog is empty</strong><span>Add a product to start selling.</span></div> : filteredCatalog.length === 0 ? <div className="empty-state"><Search size={24} /><strong>No matching products</strong><span>Try a different search or category filter.</span></div> : <Pagination currentPage={productsCurrentPage} pageCount={productsPageCount} onChange={setProductsPage} />}
             </section>
           </div>}
@@ -1927,15 +2000,15 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
           </div>}
 
           {page === "Inventory" && <div className="inventory-page">
-            <SectionTitle eyebrow="STOCK CONTROL" title="Inventory" action={<button className="button button-accent" onClick={() => { setFormError(""); setDraftProductId(String(products[0]?.id ?? "")); setDraftDirection("ADD"); setDraftQuantity("1"); setDraftReason("CORRECTION"); setDraftNote(""); setDialog("adjustment"); }}><Plus size={15} />Adjust stock</button>} />
+            <SectionTitle eyebrow="STOCK CONTROL" title="Inventory" action={<button className="button button-accent" onClick={() => { setFormError(""); setDraftProductId(String(stockedProducts[0]?.id ?? "")); setDraftDirection("ADD"); setDraftQuantity("1"); setDraftReason("CORRECTION"); setDraftNote(""); setDialog("adjustment"); }}><Plus size={15} />Adjust stock</button>} />
             <div className="inventory-overview">
-              <article className="panel inventory-overview-card"><span className="inventory-icon"><Package size={18} /></span><span><small>Active SKUs</small><strong>{products.length}</strong></span></article>
+              <article className="panel inventory-overview-card"><span className="inventory-icon"><Package size={18} /></span><span><small>Active SKUs</small><strong>{stockedProducts.length}</strong></span></article>
               <article className="panel inventory-overview-card"><span className="inventory-icon inventory-alert"><Activity size={18} /></span><span><small>Low / out of stock</small><strong>{lowStock}</strong></span></article>
-              <article className="panel inventory-overview-card"><span className="inventory-icon"><Wallet size={18} /></span><span><small>Stock value</small><strong>{money(products.reduce((sum, product) => sum + product.stock * product.costPrice, 0))}</strong></span></article>
+              <article className="panel inventory-overview-card"><span className="inventory-icon"><Wallet size={18} /></span><span><small>Stock value</small><strong>{money(stockedProducts.reduce((sum, product) => sum + product.stock * product.costPrice, 0))}</strong></span></article>
             </div>
             <section className="panel products-table-panel"><div className="panel-heading"><div><p className="eyebrow">CURRENT ON-HAND STOCK</p><h2>Stock list</h2></div><label className="search-field inventory-search"><Search size={15} /><input placeholder="Find a product..." value={tableSearch} onChange={(event) => setTableSearch(event.target.value)} /></label></div>
               <div className="table-scroll"><table className="data-table"><thead><tr><th>PRODUCT</th><th>QUANTITY</th><th>REORDER LEVEL</th><th>UNIT COST</th><th>STOCK VALUE</th><th>STATUS</th><th></th></tr></thead><tbody>
-                {visibleInventoryProducts.map((product, index) => <tr key={product.id}><td><span className="product-cell"><span className={`product-thumb thumb-${index % 4}`}>{product.emoji}</span><span><strong>{product.name}</strong><small>{product.sku}</small></span></span></td><td className="amount-cell">{product.stock} {product.unit.toLowerCase()}</td><td>{product.reorderLevel} {product.unit.toLowerCase()}</td><td>{money(product.costPrice)}</td><td className="amount-cell">{money(product.stock * product.costPrice)}</td><td><span className={`status-pill ${product.stock === 0 ? "status-muted" : product.stock <= product.reorderLevel ? "status-low" : ""}`}><span />{product.stock === 0 ? "Out of stock" : product.stock <= product.reorderLevel ? "Low" : "In stock"}</span></td><td><button className="button button-outline table-action" onClick={() => { setFormError(""); setDraftProductId(String(product.id)); setDraftDirection("ADD"); setDraftQuantity("1"); setDraftReason("CORRECTION"); setDraftNote(""); setDialog("adjustment"); }}>Adjust</button></td></tr>)}
+                {visibleInventoryProducts.map((product, index) => <tr key={product.id}><td><span className="product-cell"><span className={`product-thumb thumb-${index % 4}`}><ProductPicture image={product.emoji} /></span><span><strong>{product.name}</strong><small>{product.sku}</small></span></span></td><td className="amount-cell">{product.stock} {product.unit.toLowerCase()}</td><td>{product.reorderLevel} {product.unit.toLowerCase()}</td><td>{money(product.costPrice)}</td><td className="amount-cell">{money(product.stock * product.costPrice)}</td><td><span className={`status-pill ${product.stock === 0 ? "status-muted" : product.stock <= product.reorderLevel ? "status-low" : ""}`}><span />{product.stock === 0 ? "Out of stock" : product.stock <= product.reorderLevel ? "Low" : "In stock"}</span></td><td><button className="button button-outline table-action" onClick={() => { setFormError(""); setDraftProductId(String(product.id)); setDraftDirection("ADD"); setDraftQuantity("1"); setDraftReason("CORRECTION"); setDraftNote(""); setDialog("adjustment"); }}>Adjust</button></td></tr>)}
               </tbody></table>{filteredInventoryProducts.length === 0 && <div className="empty-state"><Search size={22} /><strong>No matching stock items</strong></div>}<Pagination currentPage={inventoryProductsCurrentPage} pageCount={inventoryProductsPageCount} onChange={setPageNumber} /></div>
             </section>
             <section className="panel movement-panel"><div className="panel-heading"><div><p className="eyebrow">AUDIT TRAIL</p><h2>Stock movement log</h2></div><span className="muted-cell">Latest {Math.min(inventoryMovements.length, 100)} movements</span></div><div className="table-scroll"><table className="data-table"><thead><tr><th>DATE</th><th>PRODUCT</th><th>TYPE</th><th>QUANTITY</th><th>USER</th><th>NOTE</th></tr></thead><tbody>{visibleMovements.map((movement) => <tr key={movement.id}><td className="muted-cell">{new Date(movement.createdAt).toLocaleString()}</td><td>{movement.productName}</td><td><span className="category-label">{movement.reason}</span></td><td className={movement.quantity < 0 ? "stock-low" : "amount-cell"}>{movement.quantity > 0 ? "+" : ""}{movement.quantity}</td><td>{movement.user}</td><td>{movement.note || "—"}</td></tr>)}</tbody></table>{inventoryMovements.length === 0 && <div className="empty-state"><Activity size={22} /><strong>No stock movements yet</strong><span>Adjustments, sales, receipts and returns appear here.</span></div>}<Pagination currentPage={movementsCurrentPage} pageCount={movementsPageCount} onChange={setPageNumber} /></div></section>
@@ -1972,10 +2045,10 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             {reportError && <p className="report-error" role="alert">{reportError}</p>}
             {reportLoading && <div className="loading-banner"><span />Updating report data…</div>}
             {reportKind === "Sales" && <>
-            <div className="report-stats"><div className="report-stat"><span>Total revenue</span><strong>{money(reportRevenue)}</strong><small>Sales less refunds in selected period</small></div><div className="report-stat"><span>Orders placed</span><strong>{reportOrderCount}</strong><small>Orders created in selected period</small></div><div className="report-stat"><span>Avg. order value</span><strong>{money(reportOrderCount ? decimal(reportRevenue).div(reportOrderCount) : 0)}</strong><small>Net revenue per order</small></div><div className="report-stat"><span>Estimated profit</span><strong>{money(reportProfit)}</strong><small>Revenue less cost of goods</small></div></div>
+            <div className="report-stats"><div className="report-stat"><span>Total revenue</span><strong>{money(reportRevenue)}</strong><small>Sales less refunds in selected period</small></div><div className="report-stat"><span>Orders placed</span><strong>{reportOrderCount}</strong><small>Orders created in selected period</small></div><div className="report-stat"><span>Avg. order value</span><strong>{money(reportOrderCount ? decimal(reportRevenue).div(reportOrderCount) : 0)}</strong><small>Net revenue per order</small></div><div className="report-stat"><span>Estimated profit</span><strong>{money(reportProfit)}</strong><small>Revenue less tax and cost of goods</small></div></div>
             <div className="reports-charts"><section className="panel report-chart-panel"><div className="panel-heading"><div><p className="eyebrow">REVENUE TRENDS</p><h2>Sales over time</h2></div><span className="growth-tag">{reportPeriod}</span></div>{reportSalesSeries.length ? <div className="report-line-chart"><ResponsiveContainer width="100%" height="100%"><LineChart data={reportSalesSeries} margin={{ top: 10, right: 15, left: -18, bottom: 0 }}><CartesianGrid vertical={false} stroke="#eeefeb" strokeDasharray="3 5" /><XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: "#999b95", fontSize: 11 }} dy={12} /><YAxis axisLine={false} tickLine={false} tick={{ fill: "#999b95", fontSize: 11 }} tickFormatter={(value: number) => money(value)} /><Tooltip formatter={(value) => [money(Number(value)), "Sales"]} contentStyle={{ border: "1px solid #eeefeb", borderRadius: 12, fontSize: 12 }} /><Line type="monotone" dataKey="sales" stroke="#D2FF4C" strokeWidth={3} dot={false} /></LineChart></ResponsiveContainer></div> : <div className="empty-state"><BarChart3 size={22} /><strong>No sales in this period</strong><span>Sales will appear here when recorded.</span></div>}</section>
               <section className="panel report-chart-panel"><div className="panel-heading"><div><p className="eyebrow">BEST PERFORMERS</p><h2>Products by revenue</h2></div><button className="icon-button tiny" aria-label="Product chart options"><Ellipsis size={18} /></button></div><div className="bar-chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={reportProductRows.slice(0, 5).map((product) => ({ name: product.name.split(" ").slice(0, 2).join(" "), sales: product.revenue }))} layout="vertical" margin={{ top: 0, right: 12, left: 3, bottom: 0 }}><CartesianGrid horizontal={false} stroke="#eeefeb" /><XAxis type="number" hide /><YAxis type="category" dataKey="name" axisLine={false} tickLine={false} tick={{ fill: "#777970", fontSize: 11 }} width={74} /><Tooltip formatter={(value) => [money(Number(value)), "Revenue"]} contentStyle={{ border: "1px solid #eeefeb", borderRadius: 12, fontSize: 12 }} /><Bar dataKey="sales" fill="#D2FF4C" radius={[0, 5, 5, 0]} barSize={13} /></BarChart></ResponsiveContainer></div></section></div>
-            <section className="panel product-report-panel"><div className="panel-heading"><div><p className="eyebrow">PERFORMANCE BREAKDOWN</p><h2>Product-wise report</h2></div><button className="text-link" onClick={exportReportCsv}>Download CSV <Download size={14} /></button></div><div className="table-scroll"><table className="data-table"><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>UNITS SOLD</th><th>REVENUE</th><th>EST. PROFIT</th></tr></thead><tbody>{reportProductRows.map((product, index) => { const catalogItem = products.find((item) => item.name === product.name); return <tr key={product.name}><td><span className="product-cell"><span className={`product-thumb thumb-${index % 4}`}>{catalogItem?.emoji ?? "📦"}</span><span><strong>{product.name}</strong><small>{catalogItem?.sku ?? "—"}</small></span></span></td><td>{product.category}</td><td>{product.unitsSold}</td><td className="amount-cell">{money(product.revenue)}</td><td>{money(product.estimatedProfit)}</td></tr>; })}</tbody></table>{reportProductRows.length === 0 && <div className="empty-state"><Package size={22} /><strong>No product sales</strong><span>No completed sales in this period.</span></div>}</div></section>
+            <section className="panel product-report-panel"><div className="panel-heading"><div><p className="eyebrow">PERFORMANCE BREAKDOWN</p><h2>Product-wise report</h2></div><button className="text-link" onClick={exportReportCsv}>Download CSV <Download size={14} /></button></div><div className="table-scroll"><table className="data-table"><thead><tr><th>PRODUCT</th><th>CATEGORY</th><th>UNITS SOLD</th><th>REVENUE</th><th>EST. PROFIT</th></tr></thead><tbody>{reportProductRows.map((product, index) => { const catalogItem = products.find((item) => item.name === product.name); return <tr key={product.name}><td><span className="product-cell"><span className={`product-thumb thumb-${index % 4}`}><ProductPicture image={catalogItem?.emoji ?? "📦"} /></span><span><strong>{product.name}</strong><small>{catalogItem?.sku ?? "—"}</small></span></span></td><td>{product.category}</td><td>{product.unitsSold}</td><td className="amount-cell">{money(product.revenue)}</td><td>{money(product.estimatedProfit)}</td></tr>; })}</tbody></table>{reportProductRows.length === 0 && <div className="empty-state"><Package size={22} /><strong>No product sales</strong><span>No completed sales in this period.</span></div>}</div></section>
             <section className="panel category-report-panel"><div className="panel-heading"><div><p className="eyebrow">CATEGORY BREAKDOWN</p><h2>Category-wise report</h2></div></div><div className="table-scroll"><table className="data-table"><thead><tr><th>CATEGORY</th><th>UNITS SOLD</th><th>REVENUE</th></tr></thead><tbody>{reportCategoryRows.map((categoryRow) => <tr key={categoryRow.category}><td>{categoryRow.category}</td><td>{categoryRow.unitsSold}</td><td className="amount-cell">{money(categoryRow.revenue)}</td></tr>)}</tbody></table></div></section>
             </>}
             {reportKind === "Purchases" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">PROCUREMENT</p><h2>Purchase report</h2></div><strong>{money(reportData?.summary.purchases ?? 0)} total</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>INVOICE</th><th>DATE</th><th>SUPPLIER</th><th>STATUS</th><th>PAYMENT</th><th>TOTAL</th></tr></thead><tbody>{(reportData?.purchases ?? []).map((purchase) => <tr key={purchase.invoiceNumber}><td>{purchase.invoiceNumber}</td><td>{purchase.date}</td><td>{purchase.supplier}</td><td>{purchase.status}</td><td>{purchase.paymentStatus}</td><td className="amount-cell">{money(purchase.total)}</td></tr>)}</tbody></table>{!reportData?.purchases.length && <div className="empty-state"><ShoppingCart size={22} /><strong>No purchases in this period</strong></div>}</div></section>}
@@ -1983,8 +2056,13 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             {reportKind === "Receivables" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">CUSTOMER ACCOUNTS</p><h2>Receivables report</h2></div><strong>{money(Number(receivablesData?.totalReceivable ?? 0))} due</strong></div><div className="order-summary-cards receivables-summary"><div className="order-summary-card"><span><small>Total due</small><strong>{money(Number(receivablesData?.totalReceivable ?? 0))}</strong></span></div><div className="order-summary-card"><span><small>Customer advances</small><strong>{money(Number(receivablesData?.totalAdvance ?? 0))}</strong></span></div></div><div className="table-scroll"><table className="data-table"><thead><tr><th>CUSTOMER</th><th>PHONE</th><th>ACCOUNT</th><th>BALANCE</th></tr></thead><tbody>{(receivablesData?.customers ?? []).map((customer) => <tr key={customer.id}><td>{customer.name}</td><td>{customer.phone || "—"}</td><td>{Number(customer.balance) > 0 ? "Due" : "Advance"}</td><td className="amount-cell">{money(Math.abs(Number(customer.balance)))}</td></tr>)}</tbody></table>{!receivablesData?.customers.length && !reportLoading && <div className="empty-state"><Users size={22} /><strong>No outstanding customer balances</strong><span>Credit balances and advances will appear here.</span></div>}</div></section>}
             {reportKind === "Expenses" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">OPERATING COSTS</p><h2>Expense report</h2></div><strong>{money(reportData?.summary.expenseTotal ?? 0)} total</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>DATE</th><th>CATEGORY</th><th>DESCRIPTION</th><th>AMOUNT</th></tr></thead><tbody>{(reportData?.expenses ?? []).map((expense) => <tr key={expense.id}><td>{expense.date}</td><td>{expense.category}</td><td>{expense.description}</td><td className="amount-cell">{money(expense.amount)}</td></tr>)}</tbody></table></div></section>}
             {reportKind === "Stock valuation" && <section className="panel report-detail-panel"><div className="panel-heading"><div><p className="eyebrow">CURRENT INVENTORY</p><h2>Stock valuation</h2></div><strong>{money(reportData?.summary.stockValue ?? 0)} total value</strong></div><div className="table-scroll"><table className="data-table"><thead><tr><th>PRODUCT</th><th>SKU</th><th>CATEGORY</th><th>QUANTITY</th><th>UNIT COST</th><th>VALUE</th></tr></thead><tbody>{(reportData?.stockValuation ?? []).map((product) => <tr key={product.id}><td>{product.name}</td><td>{product.sku}</td><td>{product.category}</td><td>{product.quantity}</td><td>{money(product.unitCost)}</td><td className="amount-cell">{money(product.value)}</td></tr>)}</tbody></table></div></section>}
-            {reportKind === "Profit & Loss" && <div className="report-stats pnl-stats"><div className="report-stat"><span>Revenue</span><strong>{money(reportData?.summary.grossRevenue ?? 0)}</strong></div><div className="report-stat"><span>Cost of goods</span><strong>{money(reportData?.summary.costOfGoods ?? 0)}</strong></div><div className="report-stat"><span>Operating expenses</span><strong>{money(reportData?.summary.expenseTotal ?? 0)}</strong></div><div className="report-stat pnl-total"><span>Net profit</span><strong>{money(reportData?.summary.netProfit ?? 0)}</strong><small>Revenue less cost of goods and expenses</small></div></div>}
+            {reportKind === "Profit & Loss" && <div className="report-stats pnl-stats"><div className="report-stat"><span>Revenue</span><strong>{money(reportData?.summary.grossRevenue ?? 0)}</strong></div><div className="report-stat"><span>Cost of goods</span><strong>{money(reportData?.summary.costOfGoods ?? 0)}</strong></div><div className="report-stat"><span>Tax</span><strong>{money(reportData?.summary.tax ?? 0)}</strong></div><div className="report-stat"><span>Wasted or lost</span><strong>{money(reportData?.summary.waste ?? 0)}</strong></div><div className="report-stat"><span>Operating expenses</span><strong>{money(reportData?.summary.expenseTotal ?? 0)}</strong></div><div className="report-stat pnl-total"><span>Net profit</span><strong>{money(reportData?.summary.netProfit ?? 0)}</strong><small>Revenue less tax, cost of goods, waste and expenses</small></div></div>}
           </div>}
+
+          {page === "Raw materials" && kitchen && <MaterialsPage key={`materials-${voiceChanges}`} money={money} onNotice={addNotice} onChanged={() => void refreshKitchen()} />}
+          {page === "Recipes" && kitchen && <RecipesPage key={`recipes-${voiceChanges}`} money={money} categories={productCategories.map((item) => item.name)} readyProducts={stockedProducts}
+            onNotice={addNotice} onChanged={() => void refreshKitchen()} onOpenMaterials={() => navigate("Raw materials")} />}
+          {page === "Profit" && <ProfitPage key={`profit-${voiceChanges}`} products={products} kitchen={kitchen} money={money} />}
 
           {account?.isSuperAdmin && <>
             {page === "Accounts" && <AccountsPage key="staff" kind="staff" onNotice={addNotice} />}
@@ -2009,7 +2087,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         <footer className="app-footer"><span>© {new Date().getFullYear()} {storeSettings.businessName}</span><span>Store operations workspace</span></footer>
       </div>
       <nav className="mobile-nav">{renderNavigation(true)}</nav>
-      <Presence features={account?.features ?? []} />
+      <Presence features={account?.features ?? []} businessType={storeSettings.businessType} />
       {account?.features.includes("Voice") && <VoiceAssistant
         language={voiceLanguage}
         onLanguageChange={setVoiceLanguage}
@@ -2019,11 +2097,14 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         onAutoSaveChange={setAutoSaveVoice}
         onRecordsChanged={() => void refreshAfterVoiceChange()}
         onPrintOrder={printVoiceOrder}
+        canOpenPage={canOpen}
+        onOpenPage={navigate}
+        kitchen={kitchen}
       />}
       {notice && <div className="toast"><span className="toast-check"><Check size={14} /></span>{notice}<button onClick={() => setNotice("")} aria-label="Dismiss"><X size={15} /></button></div>}
 
       {dialog === "product" && <Modal title={editingProduct ? "Edit product" : "Add a product"} onClose={() => setDialog(null)}>
-        <form className="product-form" onSubmit={saveProduct}><label>Product name<input autoFocus required value={draftName} onChange={(event) => setDraftName(event.target.value)} /></label><label>Category<input required list="product-category-options" value={draftCategory} onChange={(event) => setDraftCategory(event.target.value)} /><datalist id="product-category-options">{productCategories.map((item) => <option key={item.id} value={item.name} />)}</datalist></label><div className="form-grid"><label>Base unit<select value={draftUnit} disabled={Boolean(editingProduct)} onChange={(event) => setDraftUnit(event.target.value as Product["unit"])}><option value="KG">Kilogram (kg)</option><option value="PIECE">Piece</option><option value="LITER">Liter</option></select>{editingProduct && <small>The base unit cannot be changed after creation.</small>}</label><label>Price per {draftUnit.toLowerCase()}<input type="number" min="0.01" step="0.01" value={draftPrice} onChange={(event) => setDraftPrice(event.target.value)} placeholder="0.00" /></label><label>Cost price per {draftUnit.toLowerCase()}<input type="number" min="0" step="0.01" value={draftCostPrice} onChange={(event) => setDraftCostPrice(event.target.value)} placeholder="0.00" /></label><label>Stock quantity<input type="number" min="0" step={draftUnit === "PIECE" ? "1" : "0.001"} value={draftStock} onChange={(event) => setDraftStock(event.target.value)} placeholder="0" disabled={Boolean(editingProduct)} />{editingProduct && <small>Use Inventory for audited stock adjustments.</small>}</label><label>Reorder level<input type="number" min="0" step={draftUnit === "PIECE" ? "1" : "0.001"} value={draftReorderLevel} onChange={(event) => setDraftReorderLevel(event.target.value)} /></label></div>{formError && <p className="form-error" role="alert">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">{editingProduct ? "Save changes" : "Add product"}</button></div></form>
+        <form className="product-form" onSubmit={saveProduct}><PhotoField image={draftPhoto || (editingProduct?.emoji ?? "📦")} onChange={setDraftPhoto} /><label>Product name<input autoFocus required value={draftName} onChange={(event) => setDraftName(event.target.value)} /></label><label>Category<input required list="product-category-options" value={draftCategory} onChange={(event) => setDraftCategory(event.target.value)} /><datalist id="product-category-options">{productCategories.map((item) => <option key={item.id} value={item.name} />)}</datalist></label><div className="form-grid"><label>Base unit<select value={draftUnit} disabled={Boolean(editingProduct)} onChange={(event) => setDraftUnit(event.target.value as Product["unit"])}><option value="KG">Kilogram (kg)</option><option value="PIECE">Piece</option><option value="LITER">Liter</option></select>{editingProduct && <small>The base unit cannot be changed after creation.</small>}</label><label>Price per {draftUnit.toLowerCase()}<input type="number" min="0.01" step="0.01" value={draftPrice} onChange={(event) => setDraftPrice(event.target.value)} placeholder="0.00" /></label>{!editingProduct?.madeToOrder && <><label>Cost price per {draftUnit.toLowerCase()}<input type="number" min="0" step="0.01" value={draftCostPrice} onChange={(event) => setDraftCostPrice(event.target.value)} placeholder="0.00" /></label><label>Stock quantity<input type="number" min="0" step={draftUnit === "PIECE" ? "1" : "0.001"} value={draftStock} onChange={(event) => setDraftStock(event.target.value)} placeholder="0" disabled={Boolean(editingProduct)} />{editingProduct && <small>Use Inventory for audited stock adjustments.</small>}</label><label>Reorder level<input type="number" min="0" step={draftUnit === "PIECE" ? "1" : "0.001"} value={draftReorderLevel} onChange={(event) => setDraftReorderLevel(event.target.value)} /></label></>}</div>{editingProduct?.madeToOrder ? <p className="modal-label">Its cost and ingredients are on the Recipes page.</p> : kitchen && !editingProduct && <p className="modal-label">This is for ready-made goods such as cold drinks. For something you cook, use the Recipes page.</p>}{formError && <p className="form-error" role="alert">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">{editingProduct ? "Save changes" : "Add product"}</button></div></form>
       </Modal>}
       {dialog === "category" && <Modal title={editingCategory ? "Edit category" : "Add category"} onClose={() => setDialog(null)}>
         <form className="product-form" onSubmit={saveCategory}><label>Category name<input autoFocus required value={categoryName} onChange={(event) => setCategoryName(event.target.value)} /></label>{formError && <p className="form-error" role="alert">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">{editingCategory ? "Save category" : "Add category"}</button></div></form>
@@ -2046,17 +2127,17 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       </Modal>}
       {dialog === "receipt" && selectedOrder && <Modal title="Sale complete" onClose={() => setDialog(null)} printable><div className="receipt-success receipt-screen-only"><span><Check size={22} /></span><strong>{selectedOrder.payment === "Credit" ? "Credit sale recorded" : "Payment received"}</strong><small>{selectedOrder.id} · {selectedOrder.date}</small></div><ReceiptDocument order={selectedOrder} settings={storeSettings} money={money} /><div className="modal-actions receipt-screen-only"><button className="button button-outline" onClick={() => window.print()}><Printer size={15} />Print receipt</button><button className="button button-accent" onClick={() => setDialog(null)}>Done <Check size={15} /></button></div></Modal>}
       {dialog === "order" && selectedOrder && <Modal title={`Order ${selectedOrder.id}`} onClose={() => setDialog(null)} printable><ReceiptDocument order={selectedOrder} settings={storeSettings} money={money} /><div className="modal-actions receipt-screen-only"><button className="button button-outline" onClick={() => window.print()}><Printer size={15} />Print receipt</button>{databaseRole === "ADMIN" && <button className="button button-danger" onClick={() => setDialog("delete-order")}>Delete order</button>}{databaseRole !== "CASHIER" && selectedOrder.status === "Completed" && <button className="button button-danger" onClick={() => setDialog("refund")}>Refund order</button>}</div></Modal>}
-      {dialog === "refund" && selectedOrder && <Modal title="Refund this order?" onClose={() => setDialog("order")}><p className="confirm-copy">This will mark <strong>{selectedOrder.id}</strong> as refunded and return the sold items to your inventory. This action can’t be undone.</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog("order")}>Keep order</button><button className="button button-danger" onClick={() => refundOrder(selectedOrder)}>Confirm refund</button></div></Modal>}
+      {dialog === "refund" && selectedOrder && <Modal title="Refund this order?" onClose={() => setDialog("order")}><p className="confirm-copy">This will mark <strong>{selectedOrder.id}</strong> as refunded{kitchen ? ". Ready-made goods go back to your stock; cooked food does not, so its cost stays a loss." : " and return the sold items to your inventory."} This action can’t be undone.</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog("order")}>Keep order</button><button className="button button-danger" onClick={() => refundOrder(selectedOrder)}>Confirm refund</button></div></Modal>}
       {dialog === "delete-product" && editingProduct && <Modal title="Delete this product?" onClose={() => setDialog(null)}><p className="confirm-copy">Remove <strong>{editingProduct.name}</strong> from your catalog? This product won’t be available for new sales.</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog(null)}>Keep product</button><button className="button button-danger" onClick={() => deleteProduct(editingProduct)}>Delete product</button></div></Modal>}
       {dialog === "delete-order" && selectedOrder && <Modal title="Delete this order?" onClose={() => setDialog("order")}><p className="confirm-copy">Permanently remove <strong>{selectedOrder.id}</strong>?{selectedOrder.status === "Completed" ? " Its sold items will be returned to inventory." : " This order has already been refunded."}</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog("order")}>Keep order</button><button className="button button-danger" onClick={() => deleteOrder(selectedOrder)}>Delete order</button></div></Modal>}
       {dialog === "adjustment" && <Modal title="Adjust stock" onClose={() => setDialog(null)}>
-        <form className="product-form" onSubmit={saveAdjustment}><label>Product<select value={draftProductId} onChange={(event) => setDraftProductId(event.target.value)}>{products.map((product) => <option value={product.id} key={product.id}>{product.name} · {product.stock} {product.unit.toLowerCase()} in stock</option>)}</select></label><div className="form-grid"><label>Adjustment<select value={draftDirection} onChange={(event) => setDraftDirection(event.target.value)}><option value="ADD">Add stock</option><option value="REMOVE">Remove stock</option></select></label><label>Quantity<input type="number" min="0.001" step={products.find((product) => product.id === Number(draftProductId))?.unit === "PIECE" ? "1" : "0.001"} value={draftQuantity} onChange={(event) => setDraftQuantity(event.target.value)} /></label></div><label>Reason<select value={draftReason} onChange={(event) => setDraftReason(event.target.value)}><option value="DAMAGED">Damaged</option><option value="EXPIRED">Expired</option><option value="LOST">Lost</option><option value="CORRECTION">Correction</option></select></label><label>Note (optional)<textarea value={draftNote} onChange={(event) => setDraftNote(event.target.value)} rows={2} placeholder="Add context for this adjustment" /></label>{formError && <p className="form-error">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">Save adjustment</button></div></form>
+        <form className="product-form" onSubmit={saveAdjustment}><label>Product<select value={draftProductId} onChange={(event) => setDraftProductId(event.target.value)}>{stockedProducts.map((product) => <option value={product.id} key={product.id}>{product.name} · {product.stock} {product.unit.toLowerCase()} in stock</option>)}</select></label><div className="form-grid"><label>Adjustment<select value={draftDirection} onChange={(event) => setDraftDirection(event.target.value)}><option value="ADD">Add stock</option><option value="REMOVE">Remove stock</option></select></label><label>Quantity<input type="number" min="0.001" step={products.find((product) => product.id === Number(draftProductId))?.unit === "PIECE" ? "1" : "0.001"} value={draftQuantity} onChange={(event) => setDraftQuantity(event.target.value)} /></label></div><label>Reason<select value={draftReason} onChange={(event) => setDraftReason(event.target.value)}><option value="DAMAGED">Damaged</option><option value="EXPIRED">Expired</option><option value="LOST">Lost</option><option value="CORRECTION">Correction</option></select></label><label>Note (optional)<textarea value={draftNote} onChange={(event) => setDraftNote(event.target.value)} rows={2} placeholder="Add context for this adjustment" /></label>{formError && <p className="form-error">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">Save adjustment</button></div></form>
       </Modal>}
       {dialog === "supplier" && <Modal title={editingSupplier ? "Edit supplier" : "Add supplier"} onClose={() => setDialog(null)}>
         <form className="product-form" onSubmit={saveSupplier}><label>Supplier name<input autoFocus required value={draftSupplierName} onChange={(event) => setDraftSupplierName(event.target.value)} /></label><div className="form-grid"><label>Phone<input value={draftSupplierPhone} onChange={(event) => setDraftSupplierPhone(event.target.value)} /></label><label>Email<input type="email" value={draftSupplierEmail} onChange={(event) => setDraftSupplierEmail(event.target.value)} /></label></div><label>Address<input value={draftSupplierAddress} onChange={(event) => setDraftSupplierAddress(event.target.value)} /></label>{formError && <p className="form-error">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">{editingSupplier ? "Save supplier" : "Add supplier"}</button></div></form>
       </Modal>}
       {dialog === "purchase" && <Modal title={editingPurchase ? "Edit purchase" : "New purchase"} onClose={() => setDialog(null)} wide>
-        <form className="product-form" onSubmit={savePurchase}><div className="form-grid"><label>Supplier<select required value={draftPurchaseSupplier} onChange={(event) => setDraftPurchaseSupplier(event.target.value)}><option value="">Select supplier</option>{suppliers.map((supplier) => <option value={supplier.id} key={supplier.id}>{supplier.name}</option>)}</select></label><label>Invoice number<input required value={draftPurchaseInvoice} onChange={(event) => setDraftPurchaseInvoice(event.target.value)} /></label><label>Purchase date<input type="date" required value={draftPurchaseDate} onChange={(event) => setDraftPurchaseDate(event.target.value)} /></label><label>Initial payment<input type="number" min="0" step="0.01" value={draftPurchasePayment} onChange={(event) => setDraftPurchasePayment(event.target.value)} /></label></div><div className="purchase-lines-heading"><strong>Products</strong><button type="button" className="text-link" onClick={() => setPurchaseLines((current) => [...current, { productId: "", quantity: "1", costPrice: "" }])}><Plus size={14} />Add line</button></div>{purchaseLines.map((line, index) => { const unit = products.find((product) => product.id === Number(line.productId))?.unit ?? "PIECE"; return <div className="purchase-line" key={index}><label>Product<select value={line.productId} onChange={(event) => updatePurchaseLine(index, { productId: event.target.value })}><option value="">Select product</option>{products.map((product) => <option value={product.id} key={product.id}>{product.name}</option>)}</select></label><label>Quantity ({unit.toLowerCase()})<input type="number" min="0.001" step={unit === "PIECE" ? "1" : "0.001"} value={line.quantity} onChange={(event) => updatePurchaseLine(index, { quantity: event.target.value })} /></label><label>Unit cost<input type="number" min="0.01" step="0.01" value={line.costPrice} onChange={(event) => updatePurchaseLine(index, { costPrice: event.target.value })} /></label>{purchaseLines.length > 1 && <button type="button" className="icon-button tiny delete-button" aria-label="Remove purchase line" onClick={() => setPurchaseLines((current) => current.filter((_, lineIndex) => lineIndex !== index))}><X size={15} /></button>}</div>; })}{formError && <p className="form-error">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">{editingPurchase ? "Save purchase" : "Create purchase"}</button></div></form>
+        <form className="product-form" onSubmit={savePurchase}><div className="form-grid"><label>Supplier<select required value={draftPurchaseSupplier} onChange={(event) => setDraftPurchaseSupplier(event.target.value)}><option value="">Select supplier</option>{suppliers.map((supplier) => <option value={supplier.id} key={supplier.id}>{supplier.name}</option>)}</select></label><label>Invoice number<input required value={draftPurchaseInvoice} onChange={(event) => setDraftPurchaseInvoice(event.target.value)} /></label><label>Purchase date<input type="date" required value={draftPurchaseDate} onChange={(event) => setDraftPurchaseDate(event.target.value)} /></label><label>Initial payment<input type="number" min="0" step="0.01" value={draftPurchasePayment} onChange={(event) => setDraftPurchasePayment(event.target.value)} /></label></div><div className="purchase-lines-heading"><strong>Products</strong><button type="button" className="text-link" onClick={() => setPurchaseLines((current) => [...current, { productId: "", quantity: "1", costPrice: "" }])}><Plus size={14} />Add line</button></div>{purchaseLines.map((line, index) => { const unit = products.find((product) => product.id === Number(line.productId))?.unit ?? "PIECE"; return <div className="purchase-line" key={index}><label>Product<select value={line.productId} onChange={(event) => updatePurchaseLine(index, { productId: event.target.value })}><option value="">Select product</option>{stockedProducts.map((product) => <option value={product.id} key={product.id}>{product.name}</option>)}</select></label><label>Quantity ({unit.toLowerCase()})<input type="number" min="0.001" step={unit === "PIECE" ? "1" : "0.001"} value={line.quantity} onChange={(event) => updatePurchaseLine(index, { quantity: event.target.value })} /></label><label>Unit cost<input type="number" min="0.01" step="0.01" value={line.costPrice} onChange={(event) => updatePurchaseLine(index, { costPrice: event.target.value })} /></label>{purchaseLines.length > 1 && <button type="button" className="icon-button tiny delete-button" aria-label="Remove purchase line" onClick={() => setPurchaseLines((current) => current.filter((_, lineIndex) => lineIndex !== index))}><X size={15} /></button>}</div>; })}{formError && <p className="form-error">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">{editingPurchase ? "Save purchase" : "Create purchase"}</button></div></form>
       </Modal>}
       {dialog === "purchase-detail" && selectedPurchase && <Modal title={`Purchase ${selectedPurchase.invoiceNumber}`} onClose={() => setDialog(null)}><div className="order-detail-meta"><span><CalendarDays size={14} />{selectedPurchase.date}</span><span>{selectedPurchase.supplierName}</span><span className="status-pill"><span />{selectedPurchase.status}</span></div><div className="receipt-items">{selectedPurchase.items.map((item, index) => <div key={`${item.productId}-${index}`}><span>{item.quantity} × {item.productName}</span><strong>{money(item.quantity * item.costPrice)}</strong></div>)}<div><span>Total · {selectedPurchase.paymentStatus}</span><strong>{money(selectedPurchase.total)}</strong></div><div><span>Paid</span><strong>{money(selectedPurchase.amountPaid)}</strong></div><div><span>Remaining</span><strong>{money(Math.max(0, selectedPurchase.total - selectedPurchase.amountPaid))}</strong></div></div><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog(null)}>Close</button>{selectedPurchase.status === "PENDING" && <button className="button button-accent" onClick={() => changePurchaseStatus(selectedPurchase, "receive")}>Mark received</button>}</div></Modal>}
       {dialog === "purchase-return" && selectedPurchase && <Modal title="Return purchase items" onClose={() => setDialog(null)}><form className="product-form" onSubmit={(event) => { event.preventDefault(); void returnPurchase(selectedPurchase); }}><p className="confirm-copy">Choose quantities to return to <strong>{selectedPurchase.supplierName}</strong>. Returned units will be removed from stock.</p>{selectedPurchase.items.map((item, index) => { const unit = products.find((product) => product.id === item.productId)?.unit ?? "PIECE"; return <label key={`${item.productId}-${index}`}>{item.productName} · {Math.max(0, item.quantity - item.returnedQuantity)} {unit.toLowerCase()} returnable<input type="number" min="0" max={item.quantity - item.returnedQuantity} step={unit === "PIECE" ? "1" : "0.001"} value={purchaseReturnQuantities[item.id] ?? "0"} onChange={(event) => setPurchaseReturnQuantities((current) => ({ ...current, [item.id]: event.target.value }))} /></label>; })}{formError && <p className="form-error">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">Confirm return</button></div></form></Modal>}

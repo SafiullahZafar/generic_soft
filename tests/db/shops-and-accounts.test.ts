@@ -16,7 +16,7 @@ const visit = (address?: string) =>
   new Request("http://localhost/api/auth/demo", { method: "POST", headers: address ? { "x-forwarded-for": address } : {} });
 
 async function demo() {
-  const user = await startDemo(visit());
+  const user = await startDemo(visit(), "MART");
   created.push(user.id);
   return user;
 }
@@ -95,10 +95,10 @@ describe("shops", () => {
     const one = await demo();
     expect(one.name).toMatch(/^demo_\d+$/);
     const address = `203.0.113.${Math.floor(Math.random() * 250)}`;
-    for (let index = 0; index < 10; index += 1) created.push((await startDemo(visit(address))).id);
-    await expect(startDemo(visit(address))).rejects.toMatchObject({ status: 429 });
+    for (let index = 0; index < 10; index += 1) created.push((await startDemo(visit(address), "MART")).id);
+    await expect(startDemo(visit(address), "MART")).rejects.toMatchObject({ status: 429 });
     await prisma.systemSettings.update({ where: { id: 1 }, data: { demoEnabled: false } });
-    await expect(startDemo(visit())).rejects.toMatchObject({ status: 403 });
+    await expect(startDemo(visit(), "MART")).rejects.toMatchObject({ status: 403 });
   }, 60_000);
 });
 
@@ -166,6 +166,11 @@ describe("super admin", () => {
       await shopDb(one.shopId).category.create({ data: { name: "Mine" } });
       expect(await shopDb(two.shopId).category.count({ where: { name: "Mine" } })).toBe(0);
       expect((await listAccounts()).shops.map((shop) => shop.id)).toEqual(expect.arrayContaining(["main", one.shopId, two.shopId]));
+
+      expect(one.shopId && (await shopDb(one.shopId).storeSettings.findFirstOrThrow()).businessType).toBe("MART");
+      await updateAccount(boss.id, one.id, { businessType: "KITCHEN" });
+      const types = new Map((await listAccounts()).accounts.map((account) => [account.id, account.businessType]));
+      expect([types.get(one.id), types.get(two.id)]).toEqual(["KITCHEN", "MART"]);
 
       const { user } = await updateAccount(boss.id, two.id, { shopId: one.shopId });
       expect(user).toMatchObject({ shopId: one.shopId, sessionVersion: two.sessionVersion + 1 });

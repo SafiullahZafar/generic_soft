@@ -33,6 +33,10 @@ export const backupModels = [
   ["systemSettings", "systemSettings"],
   ["usageSessions", "usageSession"],
   ["userMessages", "userMessage"],
+  ["materials", "material"],
+  ["materialEntries", "materialEntry"],
+  ["recipeItems", "recipeItem"],
+  ["productPhotos", "productPhoto"],
 ];
 
 export const databaseTableNames = {
@@ -61,6 +65,10 @@ export const databaseTableNames = {
   systemSettings: "system_settings",
   usageSessions: "usage_sessions",
   userMessages: "user_messages",
+  materials: "materials",
+  materialEntries: "material_entries",
+  recipeItems: "recipe_items",
+  productPhotos: "product_photos",
 };
 
 const optionalPhase1Tables = new Set([
@@ -75,10 +83,17 @@ const optionalPhase1Tables = new Set([
   "systemSettings",
   "usageSessions",
   "userMessages",
+  "materials",
+  "materialEntries",
+  "recipeItems",
+  "productPhotos",
 ]);
 
 const decimalFields = {
-  products: ["price", "costPrice", "stock", "reorderLevel"],
+  products: ["price", "costPrice", "stock", "reorderLevel", "recipeYield"],
+  materials: ["stock", "reorderLevel", "averageCost", "lastCost", "previousCost"],
+  materialEntries: ["quantity", "unitCost", "total"],
+  recipeItems: ["quantity"],
   customers: ["openingBalance"],
   orders: ["subtotal", "discount", "tax", "total", "paidAmount"],
   orderItems: ["quantity", "unitPrice", "costPrice"],
@@ -88,7 +103,7 @@ const decimalFields = {
   supplierPayments: ["amount"],
   customerPayments: ["amount"],
   ledgerEntries: ["amount"],
-  stockMovements: ["quantity"],
+  stockMovements: ["quantity", "unitCost"],
   expenses: ["amount"],
   recurringExpenses: ["amount"],
   settings: ["taxRate"],
@@ -98,10 +113,11 @@ const booleanFields = {
   users: ["isActive", "isDemo", "isSuperAdmin"],
   systemSettings: ["demoEnabled"],
   categories: [],
-  products: ["isActive", "trackStock", "isSystem"],
+  products: ["isActive", "trackStock", "isSystem", "madeToOrder"],
+  materials: ["isActive"],
   customers: ["archived"],
   orders: [],
-  orderItems: [],
+  orderItems: ["madeToOrder"],
   suppliers: ["isActive"],
   purchases: [],
   purchaseItems: [],
@@ -139,6 +155,10 @@ export const restoreOrder = [
   "systemSettings",
   "usageSessions",
   "userMessages",
+  "materials",
+  "materialEntries",
+  "recipeItems",
+  "productPhotos",
 ];
 
 export function canonicalizeTables(tables) {

@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import type { BusinessType } from "@prisma/client";
 import type { AppRole } from "@/lib/access";
 import { Dialog, LimitField, NEW_SHOP, problemText, request, type Account, type Shop, type SystemSettings } from "./shared";
 
@@ -12,12 +13,25 @@ export function ShopField({ shops, value, onChange }: { shops: Shop[]; value: st
   </select></label>;
 }
 
+/** Mart sells ready goods; cooking also buys raw materials and has recipes. */
+export function BusinessTypeField({ value, onChange }: { value: BusinessType; onChange: (value: BusinessType) => void }) {
+  return <label>Business type<select value={value} onChange={(event) => onChange(event.target.value as BusinessType)}>
+    <option value="MART">Mart: buys products and sells them</option>
+    <option value="KITCHEN">Cooking: buys raw materials and makes products</option>
+  </select></label>;
+}
+
 export function NewAccountDialog({ shops, onClose, onSaved }: { shops: Shop[]; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<AppRole>("ADMIN");
   const [shopId, setShopId] = useState(NEW_SHOP);
+  const [businessType, setBusinessType] = useState<BusinessType>("MART");
+  const chooseShop = (id: string) => {
+    setShopId(id);
+    setBusinessType((current) => shops.find((shop) => shop.id === id)?.businessType ?? current);
+  };
   const [problem, setProblem] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -26,7 +40,7 @@ export function NewAccountDialog({ shops, onClose, onSaved }: { shops: Shop[]; o
     setSaving(true);
     setProblem("");
     try {
-      await request("/api/control/accounts", "POST", { name, email, password, role, shopId });
+      await request("/api/control/accounts", "POST", { name, email, password, role, shopId, businessType });
       onSaved();
     } catch (error) {
       setProblem(problemText(error));
@@ -43,11 +57,13 @@ export function NewAccountDialog({ shops, onClose, onSaved }: { shops: Shop[]; o
         const next = event.target.value as AppRole;
         setRole(next);
         // An admin gets a shop of their own; other staff work in an existing one.
-        setShopId(next === "ADMIN" ? NEW_SHOP : "main");
+        chooseShop(next === "ADMIN" ? NEW_SHOP : "main");
       }}>
         <option value="ADMIN">Admin</option><option value="MANAGER">Manager</option><option value="CASHIER">Cashier</option>
       </select></label>
-      <ShopField shops={shops} value={shopId} onChange={setShopId} />
+      <ShopField shops={shops} value={shopId} onChange={chooseShop} />
+      <BusinessTypeField value={businessType} onChange={setBusinessType} />
+      {shopId !== NEW_SHOP && <p className="modal-label">The business type counts for everyone in this shop.</p>}
       {problem && <p className="form-error" role="alert">{problem}</p>}
       <div className="modal-actions">
         <button type="button" className="button button-outline" onClick={onClose}>Cancel</button>

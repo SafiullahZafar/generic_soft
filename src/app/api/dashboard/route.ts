@@ -3,6 +3,7 @@ import { errorResponse } from "@/lib/validation";
 import { Prisma } from "@prisma/client";
 import { createDueRecurringExpenses } from "@/lib/recurring-expenses";
 import { allocateMoney, decimal, money, sumDecimals } from "@/lib/decimal-math";
+import { lossesBetween } from "@/server/services/losses";
 
 function parseDate(value: string | null) {
   if (!value) return null;
@@ -54,26 +55,34 @@ export async function GET(request: Request) {
     }
     await createDueRecurringExpenses(prisma);
 
-    const [todayOrders, todayRefunds, todayExpenses, products, rangeOrders, rangeRefunds, rangeExpenses, totalOrders, allTimeGross] = await Promise.all([
+    const [todayOrders, todayRefunds, todayExpenses, products, rangeOrders, rangeRefunds, rangeExpenses, totalOrders, allTimeGross, todayLosses, lowMaterials] = await Promise.all([
       prisma.order.findMany({ where: { status: { not: "VOIDED" }, createdAt: { gte: todayFrom, lte: todayTo } }, include: { items: { include: { product: { include: { category: true } } } } } }),
       prisma.order.findMany({ where: { refundedAt: { gte: todayFrom, lte: todayTo } }, include: { items: { include: { product: { include: { category: true } } } } } }),
       prisma.expense.findMany({ where: { voidedAt: null, date: { gte: todayFrom, lte: todayTo } }, select: { amount: true } }),
       prisma.product.findMany({
         where: { isActive: true, isSystem: false },
-        select: { id: true, name: true, stock: true, reorderLevel: true, costPrice: true, category: { select: { name: true } } },
+        select: { id: true, name: true, stock: true, reorderLevel: true, madeToOrder: true, costPrice: true, category: { select: { name: true } } },
       }),
       prisma.order.findMany({ where: { status: { not: "VOIDED" }, createdAt: { gte: from, lte: to } }, include: { items: { include: { product: { include: { category: true } } } } } }),
       prisma.order.findMany({ where: { refundedAt: { gte: from, lte: to } }, include: { items: { include: { product: { include: { category: true } } } } } }),
       prisma.expense.findMany({ where: { voidedAt: null, date: { gte: from, lte: to } }, select: { date: true, amount: true } }),
       prisma.order.count({ where: { status: { not: "VOIDED" } } }),
       prisma.order.aggregate({ where: { status: { not: "VOIDED" } }, _sum: { total: true } }),
+      lossesBetween(prisma, todayFrom, todayTo),
+      prisma.material.findMany({
+        where: { isActive: true, stock: { lte: prisma.material.fields.reorderLevel } },
+        select: { id: true, name: true, unit: true, stock: true },
+        orderBy: { name: "asc" },
+      }),
     ]);
 
     const sumTotal = (orders: OrderWithItems[]) => sumDecimals(orders.map((order) => order.total));
-    const sumCost = (orders: OrderWithItems[]) => sumDecimals(orders.flatMap((order) =>
-      order.items.map((item) => money(decimal(item.costPrice ?? 0).mul(item.quantity)))));
+    // A refunded dish was already cooked, so its ingredients stay spent.
+    const sumCost = (orders: OrderWithItems[], refunded = false) => sumDecimals(orders.flatMap((order) =>
+      order.items.filter((item) => !(refunded && item.madeToOrder)).map((item) => money(decimal(item.costPrice ?? 0).mul(item.quantity)))));
     const todaySales = sumTotal(todayOrders).minus(sumTotal(todayRefunds));
-    const todayCost = sumCost(todayOrders).minus(sumCost(todayRefunds));
+    const todayCost = sumCost(todayOrders).minus(sumCost(todayRefunds, true));
+    const todayTax = sumDecimals(todayOrders.map((order) => order.tax)).minus(sumDecimals(todayRefunds.map((order) => order.tax)));
     const dailySales = new Map<string, Prisma.Decimal>();
     const dailyExpenses = new Map<string, Prisma.Decimal>();
     const productTotals = new Map<number, { name: string; units: Prisma.Decimal; sales: Prisma.Decimal }>();
@@ -103,7 +112,7 @@ export async function GET(request: Request) {
       const weights = order.items.map((item) => money(decimal(item.unitPrice).mul(item.quantity)));
       const revenues = allocateMoney(order.total, weights);
       order.items.forEach((item, index) => {
-        cogs = cogs.minus(money(decimal(item.costPrice ?? 0).mul(item.quantity)));
+        if (!item.madeToOrder) cogs = cogs.minus(money(decimal(item.costPrice ?? 0).mul(item.quantity)));
         const row = productTotals.get(item.productId) ?? { name: item.productName, units: new Prisma.Decimal(0), sales: new Prisma.Decimal(0) };
         row.units = row.units.minus(item.quantity);
         row.sales = row.sales.minus(revenues[index]);
@@ -136,10 +145,12 @@ export async function GET(request: Request) {
         sales: todaySales.toFixed(2),
         expenses: todayExpenseTotal.toFixed(2),
         costOfGoods: todayCost.toFixed(2),
+        netProfit: todaySales.minus(todayTax).minus(todayCost).minus(todayLosses.total).minus(todayExpenseTotal).toFixed(2),
         totalOrders,
         products: products.length,
-        lowStock: products.filter((product) => product.stock.lte(product.reorderLevel)).length,
+        lowStock: products.filter((product) => !product.madeToOrder && product.stock.lte(product.reorderLevel)).length + lowMaterials.length,
       },
+      lowMaterials,
       series: days.map((date) => ({ date, sales: (dailySales.get(date) ?? new Prisma.Decimal(0)).toFixed(2), expenses: (dailyExpenses.get(date) ?? new Prisma.Decimal(0)).toFixed(2) })),
       topProducts: Array.from(productTotals.values())
         .filter((row) => row.units.isPositive())

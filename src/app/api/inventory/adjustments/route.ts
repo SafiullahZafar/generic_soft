@@ -10,7 +10,7 @@ export async function POST(request: Request) {
     const input = stockAdjustmentInput.parse(await request.json());
     const delta = stockDelta(input.quantity, input.direction);
     const movement = await prisma.$transaction(async (transaction) => {
-      const product = await transaction.product.findFirst({ where: { id: input.productId, isActive: true, isSystem: false } });
+      const product = await transaction.product.findFirst({ where: { id: input.productId, isActive: true, isSystem: false, trackStock: true } });
       if (!product) throw new Error("Product not found.");
       if (product.unit === "PIECE" && !input.quantity.isInteger()) throw new Error("Piece adjustment quantities must be whole numbers.");
       const updated = await transaction.product.updateMany({
@@ -24,6 +24,7 @@ export async function POST(request: Request) {
           userId: authorization.session.userId,
           type: "ADJUSTMENT",
           quantity: quantity(delta),
+          unitCost: product.costPrice,
           reason: input.reason,
           note: input.note,
         },

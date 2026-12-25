@@ -3,7 +3,10 @@ import { createSession, rememberDemoUser, rememberedDemoUserId } from "@/lib/aut
 import { prisma } from "@/lib/prisma";
 import { getSystemSettings } from "@/lib/system-settings";
 import { errorResponse } from "@/lib/validation";
-import { DemoError, startDemo } from "@/server/demo-service";
+import { DemoError, startDemo, switchDemo } from "@/server/demo-service";
+import { z } from "zod";
+
+const demoInput = z.object({ type: z.enum(["MART", "KITCHEN"]).default("MART") });
 
 /** Whether the sign-in page should offer the demo. */
 export async function GET() {
@@ -14,12 +17,14 @@ export async function GET() {
 /** Opens the demo without an account. The same browser always comes back to the same demo user. */
 export async function POST(request: Request) {
   try {
+    const { type } = demoInput.parse(await request.json().catch(() => ({})));
     const { demoEnabled } = await getSystemSettings();
     if (!demoEnabled) throw new DemoError("The demo is closed at the moment.", 403);
     const knownId = await rememberedDemoUserId();
     const known = knownId ? await prisma.user.findFirst({ where: { id: knownId, isDemo: true } }) : null;
     if (known && !known.isActive) throw new DemoError("This demo was closed by the administrator.", 403);
-    const user = known ?? await startDemo(request);
+    if (known) await switchDemo(known, type);
+    const user = known ?? await startDemo(request, type);
     await rememberDemoUser(user.id);
     await createSession(user);
     return Response.json({
