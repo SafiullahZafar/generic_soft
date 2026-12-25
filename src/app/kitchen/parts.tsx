@@ -11,6 +11,11 @@ export function HealthTag({ health }: { health: Health }) {
   return null;
 }
 
+/** Shown until a raw material was finished once and its use is known. */
+export function LearningTag() {
+  return <span className="health-tag health-learning" title="Known after the raw material is finished once">Learning</span>;
+}
+
 /** A dialog with a form: shows the server's answer when saving fails, and closes through onSave. */
 export function FormDialog({ title, action, danger = false, onClose, onSave, children }: {
   title: string;

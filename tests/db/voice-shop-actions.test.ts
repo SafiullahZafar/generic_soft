@@ -6,6 +6,7 @@ import type { VoiceAnswer, VoiceForm } from "../../src/lib/voice-form";
 import { deleteDemo, startDemo, switchDemo } from "../../src/server/demo-service";
 import { lossesBetween } from "../../src/server/services/losses";
 import { dishCost, recipeInclude } from "../../src/server/services/material-service";
+import { setShopType } from "../../src/server/shop-service";
 import { confirmVoiceDraft, createVoiceCommand, getVoiceProductNames, undoVoiceDraft } from "../../src/server/voice/service";
 
 const prisma = new PrismaClient();
@@ -277,5 +278,39 @@ describe("voice in a mart", () => {
     await prisma.user.update({ where: { id: userId }, data: { role: "ADMIN", features: "Sales,Voice" } });
     await expect(as("ADMIN", "change", { kind: "shop", field: "tax", value: "0" })).rejects.toThrow("Your role");
     await expect(as("ADMIN", "report", { kind: "profit" })).rejects.toThrow("Your role");
+  });
+});
+
+describe("voice in a shop that learns the average use", () => {
+  beforeEach(() => setShopType(shopId, "KITCHEN", "AVERAGE"));
+
+  it("saves a recipe without amounts, learns them when something is finished, and takes both back", async () => {
+    const recipe = await say("add_recipe", { name: "Zinger", amount: 450, items: [{ name: "Cooking oil" }, { name: "Potato" }] });
+    expect(recipe.needs_review).toBe(false);
+    const saved = await save(recipe);
+    expect(enMessage(saved)).toContain("I will work out how much goes in");
+    await db.recipeItem.deleteMany({ where: { product: { name: "Fries" } } });
+    expect((await say("report", { kind: "recipe", name: "Zinger" })).fields.answer!.spoken.en).toContain("not known yet");
+
+    await run("add_bill", { items: [{ name: "Zinger", quantity: 40 }] });
+    expect((await say("report", { kind: "profit" })).fields.answer!.spoken.en).toContain("is not in it yet");
+    const finished = await run("set_stock", { items: [{ name: "potato", quantity: 0 }] });
+    expect(enMessage(finished.saved)).toBe("Potato: 20 kg used for 40 sold, 0 kg left. The average is updated.");
+    const potato = async () => (await product("Zinger")).recipe.find((item) => item.material.name === "Potato")!.quantity.toNumber();
+    expect(await potato()).toBe(0.5);
+
+    await undo(finished.reply);
+    expect(await potato()).toBe(0);
+    expect((await material("Potato")).stock.toNumber()).toBe(20);
+  });
+
+  it("keeps typed amounts and shares when a recipe change is undone", async () => {
+    const reply = await say("add_recipe", { name: "Chicken burger", items: [{ name: "potato" }] });
+    expect(reply.fields.form!.values.rows.map((row) => row.quantity)).toEqual(["0.15", "1", "0.03", ""]);
+    await save(reply, reply.fields.form!.values);
+    expect((await product("Chicken burger")).recipe).toHaveLength(4);
+    await undo(reply);
+    const { recipe } = await product("Chicken burger");
+    expect(recipe.map((item) => item.typedQuantity?.toString())).toEqual(["0.15", "1", "0.03"]);
   });
 });

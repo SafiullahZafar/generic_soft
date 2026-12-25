@@ -136,10 +136,11 @@ async function voiceUser(userId: string) {
     select: { shopId: true, role: true, isSuperAdmin: true, isDemo: true, features: true },
   });
   const prisma = shopDb(user.shopId);
-  const settings = await prisma.storeSettings.findFirst({ select: { businessType: true } });
+  const settings = await prisma.storeSettings.findFirst({ select: { businessType: true, recipeMode: true } });
   const features = allowedFeatures(user);
   const kitchen = settings?.businessType === "KITCHEN";
-  const shop: VoiceShop = { db: prisma, userId, role: user.role, features, kitchen, checkAmount };
+  const average = kitchen && settings.recipeMode === "AVERAGE";
+  const shop: VoiceShop = { db: prisma, userId, role: user.role, features, kitchen, average, checkAmount };
   return { prisma, features, shop };
 }
 

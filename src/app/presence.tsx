@@ -3,13 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import { MessageSquare } from "lucide-react";
 import { HEARTBEAT_MS } from "@/lib/presence";
-import type { BusinessType } from "@prisma/client";
+import type { BusinessType, RecipeMode } from "@prisma/client";
 import type { Feature } from "@/lib/access";
 
 type Message = { id: number; message: string; createdAt: string };
 
 /** Tells the server this page is open, and shows messages the super admin sent to this user. */
-export default function Presence({ features, businessType }: { features: Feature[]; businessType: BusinessType }) {
+export default function Presence({ features, businessType, recipeMode }: { features: Feature[]; businessType: BusinessType; recipeMode: RecipeMode }) {
   const [messages, setMessages] = useState<Message[]>([]);
   const readIds = useRef(new Set<number>());
   const loadedFeatures = features.join(",");
@@ -33,10 +33,10 @@ export default function Presence({ features, businessType }: { features: Feature
           return;
         }
         if (!response.ok) return;
-        const body = await response.json() as { messages: Message[]; features: Feature[]; businessType: BusinessType };
+        const body = await response.json() as { messages: Message[]; features: Feature[]; businessType: BusinessType; recipeMode: RecipeMode };
         if (!active) return;
         // The super admin changed what this user may open, or the kind of shop: load the software again.
-        if (body.features.join(",") !== loadedFeatures || body.businessType !== businessType) {
+        if (body.features.join(",") !== loadedFeatures || body.businessType !== businessType || body.recipeMode !== recipeMode) {
           window.location.reload();
           return;
         }
@@ -52,7 +52,7 @@ export default function Presence({ features, businessType }: { features: Feature
       active = false;
       window.clearInterval(timer);
     };
-  }, [loadedFeatures, businessType]);
+  }, [loadedFeatures, businessType, recipeMode]);
 
   if (!messages.length) return null;
   return <div className="user-messages" role="status">

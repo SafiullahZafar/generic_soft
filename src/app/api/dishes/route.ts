@@ -1,6 +1,6 @@
 import { requireRole } from "@/lib/auth";
 import { dishInput } from "@/lib/validation";
-import { dishCost, portionsLeft, presentProduct, recipeInclude, saveDish } from "@/server/services/material-service";
+import { dishCost, isLearning, portionsLeft, presentProduct, recipeInclude, saveDish } from "@/server/services/material-service";
 import { materialErrorResponse } from "../materials/error-response";
 
 export async function GET() {
@@ -22,8 +22,11 @@ export async function GET() {
         price: dish.price,
         makes: dish.recipeYield,
         cost: dishCost(dish),
-        portionsLeft: portionsLeft(dish),
-        ingredients: dish.recipe.map((item) => ({ materialId: item.materialId, quantity: item.quantity })),
+        learning: isLearning(dish),
+        portionsLeft: isLearning(dish) ? null : portionsLeft(dish),
+        ingredients: dish.recipe.map((item) => ({
+          materialId: item.materialId, quantity: item.quantity, typedQuantity: item.typedQuantity, share: item.share,
+        })),
       })),
     });
   } catch (error) {

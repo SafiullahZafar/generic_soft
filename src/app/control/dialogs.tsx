@@ -1,9 +1,9 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import type { BusinessType } from "@prisma/client";
+import type { BusinessType, RecipeMode } from "@prisma/client";
 import type { AppRole } from "@/lib/access";
-import { Dialog, LimitField, NEW_SHOP, problemText, request, type Account, type Shop, type SystemSettings } from "./shared";
+import { Dialog, kindOf, LimitField, NEW_SHOP, problemText, request, type Account, type Shop, type ShopKind, type SystemSettings } from "./shared";
 
 /** The shop whose data the account sees. Accounts in one shop share everything in it. */
 export function ShopField({ shops, value, onChange }: { shops: Shop[]; value: string; onChange: (value: string) => void }) {
@@ -13,12 +13,23 @@ export function ShopField({ shops, value, onChange }: { shops: Shop[]; value: st
   </select></label>;
 }
 
-/** Mart sells ready goods; cooking also buys raw materials and has recipes. */
-export function BusinessTypeField({ value, onChange }: { value: BusinessType; onChange: (value: BusinessType) => void }) {
-  return <label>Business type<select value={value} onChange={(event) => onChange(event.target.value as BusinessType)}>
-    <option value="MART">Mart: buys products and sells them</option>
-    <option value="KITCHEN">Cooking: buys raw materials and makes products</option>
-  </select></label>;
+/** Mart sells ready goods; cooking also buys raw materials and has recipes, with typed or learned amounts. */
+export function BusinessTypeField({ value, onChange }: { value: ShopKind; onChange: (value: ShopKind) => void }) {
+  return <>
+    <label>Business type<select value={value.businessType} onChange={(event) => onChange({ ...value, businessType: event.target.value as BusinessType })}>
+      <option value="MART">Mart: buys products and sells them</option>
+      <option value="KITCHEN">Cooking: buys raw materials and makes products</option>
+    </select></label>
+    {value.businessType === "KITCHEN" && <>
+      <label>Raw material use<select value={value.recipeMode} onChange={(event) => onChange({ ...value, recipeMode: event.target.value as RecipeMode })}>
+        <option value="EXACT">Exact: the amounts are typed in each recipe</option>
+        <option value="AVERAGE">Average: the software works the amounts out</option>
+      </select></label>
+      <p className="modal-label">{value.recipeMode === "EXACT"
+        ? "Every sale takes the typed amounts out of the stock."
+        : "The owner enters what they buy and says when it is finished. From what was sold in that time, the software learns how much one product takes."}</p>
+    </>}
+  </>;
 }
 
 export function NewAccountDialog({ shops, onClose, onSaved }: { shops: Shop[]; onClose: () => void; onSaved: () => void }) {
@@ -27,10 +38,11 @@ export function NewAccountDialog({ shops, onClose, onSaved }: { shops: Shop[]; o
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<AppRole>("ADMIN");
   const [shopId, setShopId] = useState(NEW_SHOP);
-  const [businessType, setBusinessType] = useState<BusinessType>("MART");
+  const [kind, setKind] = useState<ShopKind>({ businessType: "MART", recipeMode: "EXACT" });
   const chooseShop = (id: string) => {
     setShopId(id);
-    setBusinessType((current) => shops.find((shop) => shop.id === id)?.businessType ?? current);
+    const shop = shops.find((candidate) => candidate.id === id);
+    if (shop) setKind(kindOf(shop));
   };
   const [problem, setProblem] = useState("");
   const [saving, setSaving] = useState(false);
@@ -40,7 +52,7 @@ export function NewAccountDialog({ shops, onClose, onSaved }: { shops: Shop[]; o
     setSaving(true);
     setProblem("");
     try {
-      await request("/api/control/accounts", "POST", { name, email, password, role, shopId, businessType });
+      await request("/api/control/accounts", "POST", { name, email, password, role, shopId, ...kind });
       onSaved();
     } catch (error) {
       setProblem(problemText(error));
@@ -62,7 +74,7 @@ export function NewAccountDialog({ shops, onClose, onSaved }: { shops: Shop[]; o
         <option value="ADMIN">Admin</option><option value="MANAGER">Manager</option><option value="CASHIER">Cashier</option>
       </select></label>
       <ShopField shops={shops} value={shopId} onChange={chooseShop} />
-      <BusinessTypeField value={businessType} onChange={setBusinessType} />
+      <BusinessTypeField value={kind} onChange={setKind} />
       {shopId !== NEW_SHOP && <p className="modal-label">The business type counts for everyone in this shop.</p>}
       {problem && <p className="form-error" role="alert">{problem}</p>}
       <div className="modal-actions">

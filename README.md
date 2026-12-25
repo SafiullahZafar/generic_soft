@@ -119,6 +119,13 @@ It also creates `ahmad@gmail.com` (a normal Admin of the main shop, password `SE
 - **Business type:** the super admin chooses Mart or Cooking when adding an account, and can change it on the account's page. It belongs to the shop, so it counts for everyone in it. Changing it removes no data.
 - **Raw materials (cooking):** each purchase is kept with its date, quantity, and price. The cost of a material is the weighted average of what is in stock and what was just bought. Waste and stock counts are recorded too. A wrong entry can be removed.
 - **Recipes (cooking):** a recipe lists the raw materials for a number of units. Its cost follows the current average prices. Selling a dish takes the materials out of stock and saves the cost of that day with the sale. Stock counts may go below zero, so the counter is never blocked. Ready-made goods can be sold next to dishes.
+- **Raw material use (cooking):** below the business type, the super admin chooses *Exact* or *Average*. *Exact* uses the amounts typed in each recipe. *Average* is for owners who do not know them: a recipe only needs the names of its raw materials.
+  - The owner enters what they buy and presses **Finished** on the Raw materials page (or says "chicken finished") when it runs out, or says how much is left. What was used since the last time, divided by the dishes sold in that time, is what one dish takes.
+  - The average covers the finished periods of the last 90 days, and always at least the last three. It is used from the first finished period on, and is worked out again after each one. From then on every sale takes that amount out of stock and costs the dish with it.
+  - Dishes that share a raw material split it equally, unless the recipe says one takes more (for example 2 times).
+  - Before a material is finished once, its cost is missing from the profit, and the Profit page says so. Afterwards the real cost is added to the dishes sold in that period. Real use is never shown as a loss; waste entered by hand is.
+  - If new stock is bought after the average says the old one ran out, the old period closes by itself. A wrong period can be removed under Prices.
+  - Switching back to *Exact* restores the typed amounts. An amount that was never typed keeps its average.
 - **Refunds:** ready-made goods go back into stock. A refunded dish is already cooked, so its cost stays a loss. Deleting an order, or undoing it by voice, does return its raw materials.
 - **Mart costs:** receiving a purchase sets a product's cost to the weighted average of old and new stock. The Profit page shows each earlier purchase price.
 - **Profit:** sales without tax, less the cost of what was sold, less waste, less expenses. It is shown per product and in total for any period.

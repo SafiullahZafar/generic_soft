@@ -4,6 +4,7 @@ import { UserError } from "@/lib/user-error";
 import type { z } from "zod";
 import type { dishInput, materialBuyInput, materialEntryInput, materialInput } from "@/lib/validation";
 import { findOrCreateCategory } from "@/server/services/product-service";
+import { applyAverage, checkPeriodOpen, finishMaterial, learnsUse } from "@/server/services/usage-service";
 
 type Client = Prisma.TransactionClient;
 
@@ -33,16 +34,19 @@ export function dishCost(dish: Recipe) {
     .div(dish.recipeYield));
 }
 
-/** How many units the raw materials in stock are enough for. */
+/** Whether it is not known yet how much of some ingredient goes in, so the cost is not complete. */
+export const isLearning = (dish: { recipe: { quantity: Prisma.Decimal }[] }) => dish.recipe.some((item) => item.quantity.isZero());
+
+/** How many units the raw materials in stock are enough for, as far as the amounts are known. */
 export function portionsLeft(dish: Recipe) {
-  const portions = dish.recipe.map((item) => item.material.stock.mul(dish.recipeYield).div(item.quantity));
+  const portions = dish.recipe.filter((item) => !item.quantity.isZero()).map((item) => item.material.stock.mul(dish.recipeYield).div(item.quantity));
   return portions.length ? Prisma.Decimal.max(0, Prisma.Decimal.min(...portions)).floor() : decimal(0);
 }
 
-/** A product as the app shows it: a dish gets its cost and stock from its recipe. */
+/** A product as the app shows it: a dish gets its cost and stock from its recipe, and no cost while part of it is unknown. */
 export function presentProduct<T extends Recipe & { madeToOrder: boolean; costPrice: Prisma.Decimal | null; stock: Prisma.Decimal }>(product: T) {
   const { recipe, ...rest } = product;
-  return product.madeToOrder ? { ...rest, costPrice: dishCost(product), stock: portionsLeft({ ...product, recipe }) } : rest;
+  return product.madeToOrder ? { ...rest, costPrice: isLearning(product) ? null : dishCost(product), stock: portionsLeft({ ...product, recipe }) } : rest;
 }
 
 async function materialOrThrow(client: Client, id: number) {
@@ -56,8 +60,12 @@ function checkWhole(unit: string, name: string, quantity: Prisma.Decimal) {
 }
 
 async function buyOne(client: Client, userId: string, id: number, quantity: Prisma.Decimal, total: Prisma.Decimal, date: Date, note?: string) {
-  const material = await materialOrThrow(client, id);
+  let material = await materialOrThrow(client, id);
   checkWhole(material.unit, material.name, quantity);
+  // By the average it is used up, and now more is bought: the old one is finished, and lasted longer than expected.
+  if (material.stock.lt(0) && await learnsUse(client) && await finishMaterial(client, material, decimal(0), userId, "Used up by the average")) {
+    material = await materialOrThrow(client, id);
+  }
   const entry = await client.materialEntry.create({
     data: { materialId: id, type: "BUY", quantity, unitCost: amount(total.div(quantity)), total, date, note, userId },
   });
@@ -110,13 +118,19 @@ export async function adjustMaterial(client: Client, id: number, input: z.infer<
   const material = await materialOrThrow(client, id);
   checkWhole(material.unit, material.name, input.quantity);
   if (input.type === "WASTE" && input.quantity.lte(0)) throw new MaterialError("Enter how much was wasted.", 422);
+  if (input.type === "COUNT" && await learnsUse(client)) {
+    const finished = await finishMaterial(client, material, input.quantity, userId, input.note);
+    if (!finished) throw new MaterialError(`The software knows of no more ${material.name} than that. Enter what you bought first.`, 422);
+    const { entryId, used, sold } = finished;
+    return { materialId: id, entryId, use: { used, sold } };
+  }
   const change = input.type === "WASTE" ? input.quantity.negated() : input.quantity.minus(material.stock);
   if (change.isZero()) return null;
   const entry = await client.materialEntry.create({
     data: { materialId: id, type: input.type, quantity: change, unitCost: material.averageCost, note: input.note, userId },
   });
   await client.material.update({ where: { id }, data: { stock: { increment: change } } });
-  return { materialId: id, entryId: entry.id };
+  return { materialId: id, entryId: entry.id, use: null };
 }
 
 /** Takes back a wrong entry made by hand. Sales are changed through their order. */
@@ -125,6 +139,7 @@ export async function removeMaterialEntry(client: Client, materialId: number, en
   const entry = await client.materialEntry.findFirst({ where: { id: entryId, materialId } });
   if (!entry) throw new MaterialError("Entry not found.", 404);
   if (entry.type === "SALE" || entry.type === "RETURN") throw new MaterialError("This entry belongs to an order.");
+  await checkPeriodOpen(client, entry);
   await client.materialEntry.delete({ where: { id: entryId } });
   let averageCost = material.averageCost;
   if (entry.type === "BUY") {
@@ -139,6 +154,7 @@ export async function removeMaterialEntry(client: Client, materialId: number, en
     // Nothing left to blend with, so the previous price is the best known one.
     if (stock.lte(0) && lastCost) await client.material.update({ where: { id: materialId }, data: { averageCost: lastCost } });
   }
+  if (entry.type === "USED" && await learnsUse(client)) await applyAverage(client, materialId);
 }
 
 export async function removeMaterial(client: Client, id: number) {
@@ -159,24 +175,36 @@ export async function saveDish(client: Client, input: z.infer<typeof dishInput>,
     where: { id: { in: input.ingredients.map((item) => item.materialId) }, isActive: true },
   });
   if (materials.length !== input.ingredients.length) throw new MaterialError("A raw material of this recipe no longer exists.", 422);
-  const current = productId ? await client.product.findFirst({ where: { id: productId, isSystem: false, isActive: true } }) : null;
+  const current = productId ? await client.product.findFirst({ where: { id: productId, isSystem: false, isActive: true }, include: { recipe: true } }) : null;
   if (productId && !current) throw new MaterialError("Product not found.", 404);
   if (current && !current.madeToOrder && current.stock.gt(0)) {
     throw new MaterialError(`${current.name} still has ready stock. Set its stock to 0 in Inventory first.`);
   }
+  const learns = await learnsUse(client);
   const category = await findOrCreateCategory(client, input.category);
   const data = {
-    name: input.name, price: input.price, categoryId: category.id, recipeYield: input.makes,
+    // A learned amount is for one dish as it is sold, so there the size of the recipe plays no part.
+    name: input.name, price: input.price, categoryId: category.id, recipeYield: learns ? current?.recipeYield ?? 1 : input.makes,
     madeToOrder: true, trackStock: false, stock: 0, costPrice: null,
   };
-  const recipe = input.ingredients.map(({ materialId, quantity }) => ({ materialId, quantity }));
+  const recipe = input.ingredients.map(({ materialId, quantity, share }) => {
+    const before = current?.recipe.find((item) => item.materialId === materialId);
+    const typed = quantity?.gt(0) ? quantity : null;
+    if (!typed && !learns) {
+      throw new MaterialError(`Enter how much ${materials.find((material) => material.id === materialId)?.name} goes in.`, 422);
+    }
+    return { materialId, quantity: typed ?? 0, typedQuantity: typed, share: share ?? before?.share ?? 1 };
+  });
   const include = { category: true, aliases: true, ...recipeInclude };
-  return current
-    ? client.product.update({ where: { id: current.id }, data: { ...data, recipe: { deleteMany: {}, create: recipe } }, include })
-    : client.product.create({
+  const saved = current
+    ? await client.product.update({ where: { id: current.id }, data: { ...data, recipe: { deleteMany: {}, create: recipe } }, include })
+    : await client.product.create({
       data: { ...data, sku: `DISH-${Date.now().toString(36).toUpperCase()}`, image: "🍽️", unit: "PIECE", reorderLevel: 0, recipe: { create: recipe } },
       include,
     });
+  if (!learns) return saved;
+  for (const { materialId } of recipe) await applyAverage(client, materialId);
+  return client.product.findUniqueOrThrow({ where: { id: saved.id }, include });
 }
 
 /** Takes the ingredients of the sold dishes out of the stock. */
@@ -198,6 +226,8 @@ export async function takeMaterials(
   }
   for (const [materialId, item] of [...used].sort(([a], [b]) => a - b)) {
     const quantity = amount(item.quantity);
+    // Not known yet how much goes in; it is worked out once the material is finished.
+    if (quantity.isZero()) continue;
     await client.material.update({ where: { id: materialId }, data: { stock: { decrement: quantity } } });
     await client.materialEntry.create({
       data: { materialId, type: "SALE", quantity: quantity.negated(), unitCost: item.unitCost, orderId, userId },
@@ -212,6 +242,8 @@ export async function takeMaterials(
 export async function returnMaterials(client: Client, orderId: string, userId: string, note: string) {
   const entries = await client.materialEntry.findMany({ where: { orderId, type: "SALE" }, orderBy: { materialId: "asc" } });
   for (const entry of entries) {
+    // Since then the owner said how much is really there, so there is nothing to put back.
+    if (await client.materialEntry.findFirst({ where: { materialId: entry.materialId, type: "USED", id: { gt: entry.id } }, select: { id: true } })) continue;
     await client.material.update({ where: { id: entry.materialId }, data: { stock: { decrement: entry.quantity } } });
     await client.materialEntry.create({
       data: { materialId: entry.materialId, type: "RETURN", quantity: entry.quantity.negated(), unitCost: entry.unitCost, orderId, userId, note },

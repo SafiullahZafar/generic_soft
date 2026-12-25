@@ -950,6 +950,11 @@ html[dir="rtl"] .customers-page input, html[dir="rtl"] .customers-page select { 
 .buy-head { color: #777970; font-size: 10px; }
 .recipe-rows { display: grid; gap: 8px; margin-bottom: 10px; }
 .recipe-row { align-items: center; display: grid; gap: 8px; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 84px 84px 30px; }
+.recipe-rows-average .recipe-row { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 80px 118px 30px; }
+.recipe-learned { color: #55614a; font-size: 11px; grid-column: 1 / -1; }
+.health-learning { background: #e8eefb; color: #35508f; }
+.period-note { color: #777970; display: block; font-size: 10px; margin-top: 3px; }
+.data-table td.period-sold { white-space: normal; }
 .recipe-cost { font-size: 12px; text-align: end; }
 .recipe-sum { align-items: center; background: #f7f8f3; border-radius: 10px; display: flex; flex-wrap: wrap; gap: 10px 26px; margin: 16px 0; padding: 13px 15px; }
 .recipe-sum small { color: #777970; display: block; font-size: 10px; margin-bottom: 4px; }
@@ -959,10 +964,10 @@ html[dir="rtl"] .customers-page input, html[dir="rtl"] .customers-page select { 
 .history .control-live > span { padding: 11px 13px; }
 .history-edit { align-items: end; border-top: 1px solid var(--line); display: grid; gap: 10px; grid-template-columns: 1.4fr 1fr auto; padding-top: 14px; }
 .product-form.history-edit label { margin: 0; }
-.profit-cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
+.profit-cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); }
 .profit-cards > span { display: grid; gap: 6px; padding: 15px 17px; }
 .profit-cards small { color: #777970; font-size: 11px; }
-.profit-cards strong { font-size: 20px; letter-spacing: -.6px; }
+.profit-cards strong { font-size: 18px; overflow-wrap: anywhere; letter-spacing: -.6px; }
 .profit-cards .profit-net { background: var(--accent); }
 .profit-cards .profit-net small { color: #3c4019; }
 .profit-cards .profit-net-loss { background: #fbe9e7; color: #a33128; }
@@ -975,5 +980,6 @@ html[dir="rtl"] .customers-page input, html[dir="rtl"] .customers-page select { 
   .buy-line > span { align-items: baseline; display: flex; gap: 8px; grid-column: 1 / -1; }
   .recipe-row { grid-template-columns: minmax(0, 1fr) 76px 70px 26px; }
   .recipe-row > select:first-child { grid-column: 1 / -1; }
+  .recipe-rows-average .recipe-row { grid-template-columns: minmax(0, 1fr) 70px 108px 26px; }
   .history-edit { grid-template-columns: 1fr 1fr; }
 }

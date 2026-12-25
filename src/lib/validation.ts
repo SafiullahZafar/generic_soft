@@ -78,7 +78,13 @@ export const dishInput = z.object({
   category: z.string().trim().min(1).max(80),
   price: boundedMoneyInput.refine((value) => value.gt(0), "Price must be greater than zero."),
   makes: boundedQuantityInput.refine((value) => value.gt(0), "Enter how many the recipe makes."),
-  ingredients: z.array(z.object({ materialId: z.number().int().positive(), quantity: positiveMaterialQuantity })).min(1).max(60),
+  ingredients: z.array(z.object({
+    materialId: z.number().int().positive(),
+    /** Only a shop that learns the average may leave it out. */
+    quantity: positiveMaterialQuantity.optional(),
+    /** How much it takes compared with other dishes of the same material. */
+    share: boundedQuantityInput.refine((value) => value.gt(0) && value.lte(100), "Choose how much this dish takes.").optional(),
+  })).min(1).max(60),
 }).refine((input) => new Set(input.ingredients.map((item) => item.materialId)).size === input.ingredients.length, {
   path: ["ingredients"], message: "Each raw material may only appear once.",
 });

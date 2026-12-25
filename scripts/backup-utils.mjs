@@ -35,6 +35,7 @@ export const backupModels = [
   ["userMessages", "userMessage"],
   ["materials", "material"],
   ["materialEntries", "materialEntry"],
+  ["materialUses", "materialUse"],
   ["recipeItems", "recipeItem"],
   ["productPhotos", "productPhoto"],
 ];
@@ -67,6 +68,7 @@ export const databaseTableNames = {
   userMessages: "user_messages",
   materials: "materials",
   materialEntries: "material_entries",
+  materialUses: "material_uses",
   recipeItems: "recipe_items",
   productPhotos: "product_photos",
 };
@@ -85,6 +87,7 @@ const optionalPhase1Tables = new Set([
   "userMessages",
   "materials",
   "materialEntries",
+  "materialUses",
   "recipeItems",
   "productPhotos",
 ]);
@@ -92,8 +95,9 @@ const optionalPhase1Tables = new Set([
 const decimalFields = {
   products: ["price", "costPrice", "stock", "reorderLevel", "recipeYield"],
   materials: ["stock", "reorderLevel", "averageCost", "lastCost", "previousCost"],
-  materialEntries: ["quantity", "unitCost", "total"],
-  recipeItems: ["quantity"],
+  materialEntries: ["quantity", "unitCost", "total", "periodUsed"],
+  materialUses: ["sold", "share"],
+  recipeItems: ["quantity", "typedQuantity", "share"],
   customers: ["openingBalance"],
   orders: ["subtotal", "discount", "tax", "total", "paidAmount"],
   orderItems: ["quantity", "unitPrice", "costPrice"],
@@ -157,6 +161,7 @@ export const restoreOrder = [
   "userMessages",
   "materials",
   "materialEntries",
+  "materialUses",
   "recipeItems",
   "productPhotos",
 ];

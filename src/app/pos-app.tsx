@@ -53,7 +53,7 @@ import {
 } from "recharts";
 import { FormEvent, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import type { BusinessType, Prisma } from "@prisma/client";
+import type { BusinessType, Prisma, RecipeMode } from "@prisma/client";
 import { calculateOrderTotals, decimal, money as roundMoney } from "@/lib/decimal-math";
 import CustomerWorkspace from "./customers/customer-workspace";
 import type { AppRole, Feature, PageName } from "@/lib/access";
@@ -230,7 +230,7 @@ type Purchase = {
 type StockMovement = { id: string; productId: number; productName: string; type: string; quantity: number; reason: string; note: string; user: string; createdAt: string };
 type ExpenseCategory = { id: number; name: string; isSystem: boolean };
 type Expense = { id: string; date: string; categoryId: number; categoryName: string; amount: number; paymentMethod: string; description: string; receiptUrl: string | null; recurring: boolean };
-type StoreSettings = { businessName: string; address: string | null; phone: string | null; currency: string; taxRate: number; logoUrl: string | null; businessType: BusinessType };
+type StoreSettings = { businessName: string; address: string | null; phone: string | null; currency: string; taxRate: number; logoUrl: string | null; businessType: BusinessType; recipeMode: RecipeMode };
 type SignedInUser = { name: string; role: AppRole; isDemo: boolean; isSuperAdmin: boolean; features: Feature[] };
 export type Page = PageName;
 
@@ -523,6 +523,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     taxRate: 0,
     logoUrl: null,
     businessType: "MART",
+    recipeMode: "EXACT",
   });
   const [databaseRole, setDatabaseRole] = useState<AppRole | null>(null);
   const [account, setAccount] = useState<SignedInUser | null>(null);
@@ -665,6 +666,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const tax = cartTotals.tax;
   const cartTotal = cartTotals.total;
   const kitchen = storeSettings.businessType === "KITCHEN";
+  const average = kitchen && storeSettings.recipeMode === "AVERAGE";
   const stockedProducts = products.filter((product) => !product.madeToOrder);
   const lowMaterials = kitchen ? dashboardData?.lowMaterials ?? [] : [];
   const lowStock = stockedProducts.filter((product) => product.stock <= product.reorderLevel).length;
@@ -1076,8 +1078,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       setProfileName("");
       setSettingsLogo(null);
       setLoginLogoAvailable(false);
-      setStoreSettings({ businessName: "", address: "", phone: "", currency: "USD", taxRate: 0, logoUrl: null, businessType: "MART" });
-      setSettingsDraft({ businessName: "", address: "", phone: "", currency: "USD", taxRate: 0, logoUrl: null, businessType: "MART" });
+      setStoreSettings({ businessName: "", address: "", phone: "", currency: "USD", taxRate: 0, logoUrl: null, businessType: "MART", recipeMode: "EXACT" });
+      setSettingsDraft({ businessName: "", address: "", phone: "", currency: "USD", taxRate: 0, logoUrl: null, businessType: "MART", recipeMode: "EXACT" });
       setTotalOrderCount(0);
       setDashboardData(null);
       setReportData(null);
@@ -2059,8 +2061,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             {reportKind === "Profit & Loss" && <div className="report-stats pnl-stats"><div className="report-stat"><span>Revenue</span><strong>{money(reportData?.summary.grossRevenue ?? 0)}</strong></div><div className="report-stat"><span>Cost of goods</span><strong>{money(reportData?.summary.costOfGoods ?? 0)}</strong></div><div className="report-stat"><span>Tax</span><strong>{money(reportData?.summary.tax ?? 0)}</strong></div><div className="report-stat"><span>Wasted or lost</span><strong>{money(reportData?.summary.waste ?? 0)}</strong></div><div className="report-stat"><span>Operating expenses</span><strong>{money(reportData?.summary.expenseTotal ?? 0)}</strong></div><div className="report-stat pnl-total"><span>Net profit</span><strong>{money(reportData?.summary.netProfit ?? 0)}</strong><small>Revenue less tax, cost of goods, waste and expenses</small></div></div>}
           </div>}
 
-          {page === "Raw materials" && kitchen && <MaterialsPage key={`materials-${voiceChanges}`} money={money} onNotice={addNotice} onChanged={() => void refreshKitchen()} />}
-          {page === "Recipes" && kitchen && <RecipesPage key={`recipes-${voiceChanges}`} money={money} categories={productCategories.map((item) => item.name)} readyProducts={stockedProducts}
+          {page === "Raw materials" && kitchen && <MaterialsPage key={`materials-${voiceChanges}`} average={average} money={money} onNotice={addNotice} onChanged={() => void refreshKitchen()} />}
+          {page === "Recipes" && kitchen && <RecipesPage key={`recipes-${voiceChanges}`} average={average} money={money} categories={productCategories.map((item) => item.name)} readyProducts={stockedProducts}
             onNotice={addNotice} onChanged={() => void refreshKitchen()} onOpenMaterials={() => navigate("Raw materials")} />}
           {page === "Profit" && <ProfitPage key={`profit-${voiceChanges}`} products={products} kitchen={kitchen} money={money} />}
 
@@ -2087,7 +2089,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         <footer className="app-footer"><span>© {new Date().getFullYear()} {storeSettings.businessName}</span><span>Store operations workspace</span></footer>
       </div>
       <nav className="mobile-nav">{renderNavigation(true)}</nav>
-      <Presence features={account?.features ?? []} businessType={storeSettings.businessType} />
+      <Presence features={account?.features ?? []} businessType={storeSettings.businessType} recipeMode={storeSettings.recipeMode} />
       {account?.features.includes("Voice") && <VoiceAssistant
         language={voiceLanguage}
         onLanguageChange={setVoiceLanguage}

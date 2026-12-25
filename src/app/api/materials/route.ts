@@ -8,8 +8,12 @@ export async function GET() {
   if (authorization.error) return authorization.error;
   const { db } = authorization;
   try {
-    const materials = await db.material.findMany({ where: { isActive: true }, orderBy: { name: "asc" } });
-    return Response.json({ materials });
+    const materials = await db.material.findMany({
+      where: { isActive: true },
+      include: { recipes: { where: { quantity: 0, product: { isActive: true } }, select: { id: true }, take: 1 } },
+      orderBy: { name: "asc" },
+    });
+    return Response.json({ materials: materials.map(({ recipes, ...material }) => ({ ...material, learning: recipes.length > 0 })) });
   } catch (error) {
     return materialErrorResponse(error);
   }

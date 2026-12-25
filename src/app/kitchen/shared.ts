@@ -14,6 +14,8 @@ export type Material = {
   averageCost: string;
   lastCost: string | null;
   previousCost: string | null;
+  /** Used in a recipe, but not known yet how much of it. */
+  learning: boolean;
 };
 export type Dish = {
   id: number;
@@ -23,8 +25,9 @@ export type Dish = {
   price: string;
   makes: string;
   cost: string;
-  portionsLeft: string;
-  ingredients: { materialId: number; quantity: string }[];
+  learning: boolean;
+  portionsLeft: string | null;
+  ingredients: { materialId: number; quantity: string; typedQuantity: string | null; share: string }[];
 };
 
 export const unitNames: Record<Unit, string> = { KG: "kg", LITER: "liter", PIECE: "piece" };

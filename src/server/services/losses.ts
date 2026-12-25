@@ -12,7 +12,8 @@ export async function lossesBetween(db: PrismaClient, from: Date, to: Date) {
     }),
     db.materialEntry.findMany({
       // A count that finds more than expected makes up for one that found less.
-      where: { type: { in: ["WASTE", "COUNT"] }, date: { gte: from, lte: to } },
+      // Used up while no dish of it was sold is a loss as well.
+      where: { OR: [{ type: { in: ["WASTE", "COUNT"] } }, { type: "USED", uses: { none: {} } }], date: { gte: from, lte: to } },
       select: { quantity: true, unitCost: true },
     }),
   ]);

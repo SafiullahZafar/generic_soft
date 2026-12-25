@@ -25,7 +25,7 @@ export async function POST(request: Request) {
       orderBy: { lastSeenAt: "desc" },
       select: { id: true },
     });
-    const [messages, businessType] = await Promise.all([
+    const [messages, kind] = await Promise.all([
       prisma.userMessage.findMany({
         where: { userId, readAt: null },
         orderBy: { createdAt: "asc" },
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
         ? prisma.usageSession.update({ where: { id: visit.id }, data: { lastSeenAt: now } })
         : prisma.usageSession.create({ data: { userId, device, startedAt: now, lastSeenAt: now } }),
     ]);
-    return Response.json({ messages, features, businessType });
+    return Response.json({ messages, features, ...kind });
   } catch (error) {
     return errorResponse(error);
   }

@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { allocateMoney, decimal, money, sumDecimals } from "@/lib/decimal-math";
 import { lossesBetween } from "@/server/services/losses";
+import { costCorrections } from "@/server/services/usage-service";
 
 type ReportOrder = Prisma.OrderGetPayload<{
   include: { items: { include: { product: { include: { category: true } } } } };
@@ -19,7 +20,7 @@ function dateKey(date: Date, timeZone: string) {
 
 /** Sales, costs, losses and profit between two moments. */
 export async function buildReport(db: PrismaClient, start: Date, end: Date, timeZone: string) {
-  const [orders, refunds, purchases, expenses, suppliers, products, materials, materialsBought, losses] = await Promise.all([
+  const [orders, refunds, purchases, expenses, suppliers, products, materials, materialsBought, losses, correction, learning] = await Promise.all([
     db.order.findMany({
       where: { status: { not: "VOIDED" }, createdAt: { gte: start, lte: end } },
       include: { items: { include: { product: { include: { category: true } } } } },
@@ -45,6 +46,10 @@ export async function buildReport(db: PrismaClient, start: Date, end: Date, time
     db.material.findMany({ where: { isActive: true, stock: { gt: 0 } }, select: { id: true, name: true, unit: true, stock: true, averageCost: true } }),
     db.materialEntry.aggregate({ where: { type: "BUY", date: { gte: start, lte: end } }, _sum: { total: true } }),
     lossesBetween(db, start, end),
+    costCorrections(db, start, end),
+    db.material.findMany({
+      where: { isActive: true, recipes: { some: { quantity: 0, product: { isActive: true } } } }, select: { name: true }, orderBy: { name: "asc" },
+    }),
   ]);
 
   const zero = new Prisma.Decimal(0);
@@ -68,7 +73,8 @@ export async function buildReport(db: PrismaClient, start: Date, end: Date, time
       const itemRevenue = itemRevenues[index];
       // A refunded dish was already cooked, so its ingredients stay spent.
       const spent = direction === -1 && item.madeToOrder;
-      const itemCost = spent ? zero : money(decimal(item.costPrice ?? 0).mul(item.quantity));
+      const correct = direction === 1 && item.madeToOrder ? correction(item.productId, order.createdAt) : zero;
+      const itemCost = spent ? zero : money(decimal(item.costPrice ?? 0).plus(correct).mul(item.quantity));
       costOfGoods = costOfGoods.plus(itemCost.mul(direction));
       if (item.product.isSystem) return;
       const category = item.product.category.name;
@@ -121,6 +127,8 @@ export async function buildReport(db: PrismaClient, start: Date, end: Date, time
       netProfit: grossProfit.minus(losses.total).minus(expenseTotal).toFixed(2),
       stockValue: stockValue.toFixed(2),
     },
+    /** Raw materials whose use is not known yet, so their cost is still missing. */
+    learning: learning.map((material) => material.name),
     products: Array.from(productRows, ([productId, row]) => ({ productId, waste: losses.byProduct.get(productId) ?? zero, ...row }))
       .filter((item) => [item.unitsSold, item.revenue, item.costOfGoods, item.waste].some((value) => !value.isZero()))
       .map((item) => ({

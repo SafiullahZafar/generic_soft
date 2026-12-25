@@ -13,7 +13,7 @@ import { voiceFormSchema, type VoiceForm, type VoiceFormField, type VoiceFormInp
 import { setCustomerArchived } from "@/server/services/customer-service";
 import { deleteCategory, deleteExpense, deleteProduct, deleteSupplier } from "@/server/services/delete-service";
 import {
-  adjustMaterial, buyMaterials, createMaterial, dishCost, recipeInclude, removeMaterial, removeMaterialEntry, saveDish,
+  adjustMaterial, buyMaterials, createMaterial, dishCost, isLearning, recipeInclude, removeMaterial, removeMaterialEntry, saveDish,
 } from "@/server/services/material-service";
 import { normalizeText } from "@/server/services/normalize-text";
 import { refundOrder } from "@/server/services/order-service";
@@ -32,6 +32,8 @@ export type VoiceShop = {
   role: AppRole;
   features: Feature[];
   kitchen: boolean;
+  /** The shop learns the amounts of its recipes by itself. */
+  average: boolean;
   checkAmount: (value: string | null | undefined, field: string) => void;
 };
 type SaveContext = Omit<VoiceShop, "db"> & { db: Client; draftId: string; values: VoiceFormValues };
@@ -56,7 +58,7 @@ const undoSchema = z.discriminatedUnion("type", [
     type: z.literal("dish"), id: z.number(), newMaterials: z.array(z.number()),
     previous: z.object({
       name: z.string(), category: z.string(), price: z.string(), makes: z.string(),
-      ingredients: z.array(z.object({ materialId: z.number(), quantity: z.string() })),
+      ingredients: z.array(z.object({ materialId: z.number(), quantity: z.string().optional(), share: z.string().optional() })),
     }).nullable(),
   }),
   z.object({ type: z.literal("materials"), ids: z.array(z.number()) }),
@@ -210,6 +212,12 @@ type FormAction = {
   save: (context: SaveContext) => Promise<Saved>;
 };
 
+/** The amount a person gave. In a shop that learns, the saved one may be the average instead. */
+function typedAmount(average: boolean, item: { quantity: Prisma.Decimal; typedQuantity: Prisma.Decimal | null }) {
+  const quantity = average ? item.typedQuantity : item.quantity;
+  return quantity?.gt(0) ? plain(quantity) : undefined;
+}
+
 const addRecipe: FormAction = {
   async prepare(shop, step) {
     requireKitchen(shop);
@@ -224,14 +232,14 @@ const addRecipe: FormAction = {
     // "Add cheese to the burger recipe" means the only burger there is.
     const existing = match.resolved && match.resolved.score >= 0.95 ? match.resolved : !step.amount && only?.madeToOrder ? only : null;
     const rows = (existing?.recipe ?? []).map((item) => ({
-      item: item.material.name, quantity: plain(item.quantity), unit: item.material.unit as string,
+      item: item.material.name, quantity: typedAmount(shop.average, item) ?? "", unit: item.material.unit as string,
     }));
     let missing = false;
     const unknown: string[] = [];
     for (const item of step.items) {
       const found = matchStocked(item.name, materials);
       const material = found.resolved;
-      if (!item.quantity) missing = true;
+      if (!item.quantity && !shop.average) missing = true;
       if (!material) unknown.push(item.name);
       const row = { item: material?.name ?? found.candidates[0]?.name ?? item.name, quantity: item.quantity ?? "", unit: unitFor(item.unit, material) };
       const index = rows.findIndex((other) => same(other.item, row.item));
@@ -243,30 +251,35 @@ const addRecipe: FormAction = {
       title: existing
         ? { en: `Change the recipe of ${existing.name}?`, ur: `${existing.name} کی ترکیب بدلیں؟` }
         : missing || !price || !rows.length
-          ? { en: "Tell me how much of each thing goes in, and the selling price.", ur: "ہر چیز کی مقدار اور فروخت کی قیمت لکھیں۔" }
+          ? shop.average
+            ? { en: "Tell me what goes in, and the selling price.", ur: "بتائیں اس میں کیا ڈلتا ہے، اور فروخت کی قیمت۔" }
+            : { en: "Tell me how much of each thing goes in, and the selling price.", ur: "ہر چیز کی مقدار اور فروخت کی قیمت لکھیں۔" }
           : unknown.length
             ? { en: `Is this right? Not in your raw materials yet: ${unknown.join(", ")}.`, ur: `کیا یہ ٹھیک ہے؟ یہ ابھی خام مال میں نہیں: ${unknown.join("، ")}۔` }
           : { en: "Save this recipe?", ur: "یہ ترکیب محفوظ کریں؟" },
-      hint: {
+      hint: shop.average ? {
+        en: "Leave a quantity empty if you do not know it: the software works it out. A new name is added to your raw materials.",
+        ur: "مقدار معلوم نہ ہو تو خالی چھوڑ دیں، سافٹ ویئر خود نکال لے گا۔ نیا نام خام مال میں شامل ہو جائے گا۔",
+      } : {
         en: "Pick a raw material from the list. A new name is added to your raw materials.",
         ur: "فہرست سے خام مال چنیں۔ نیا نام خام مال میں شامل ہو جائے گا۔",
       },
       fields: [
         field("name", "Dish name", "ڈش کا نام", "text", { required: true }),
         field("price", "Selling price", "فروخت کی قیمت", "number", { required: true }),
-        field("makes", "How many it makes", "کتنے بنتے ہیں", "number", { required: true }),
+        ...(shop.average ? [] : [field("makes", "How many it makes", "کتنے بنتے ہیں", "number", { required: true })]),
         field("category", "Category", "قسم", "text", { options: names(categories), required: true }),
       ],
       columns: [
         field("item", "Raw material", "خام مال", "text", { options: names(materials), required: true }),
-        field("quantity", "Quantity", "مقدار", "number", { required: true }),
+        field("quantity", "Quantity", "مقدار", "number", { required: !shop.average }),
         unitField,
       ],
       values: {
         fields: {
           name: existing?.name ?? step.name ?? "",
           price,
-          makes: step.count ?? (existing?.recipe.length ? plain(existing.recipeYield) : "1"),
+          ...(shop.average ? {} : { makes: step.count ?? (existing?.recipe.length ? plain(existing.recipeYield) : "1") }),
           category: existing?.category.name ?? "General",
         },
         rows: rows.length ? rows : [{ item: "", quantity: "", unit: "KG" }],
@@ -280,7 +293,7 @@ const addRecipe: FormAction = {
     context.checkAmount(values.fields.price, "Price");
     const materials: Thing[] = await materialsOnly(db);
     const added: Thing[] = [];
-    const used = new Map<number, Prisma.Decimal>();
+    const used = new Map<number, Prisma.Decimal | null>();
     for (const row of values.rows) {
       if (!row.item) throw new UserError("Enter the name of every raw material, or remove the empty line.", 422);
       let material = [...materials, ...added].find((candidate) => same(candidate.name, row.item));
@@ -288,15 +301,16 @@ const addRecipe: FormAction = {
         material = await newMaterial(context, row.item, row.unit);
         added.push(material);
       }
-      const quantity = readQuantity(row, material.name, material.unit);
-      used.set(material.id, (used.get(material.id) ?? decimal(0)).plus(quantity));
+      const quantity = context.average && !row.quantity ? null : readQuantity(row, material.name, material.unit);
+      const before = used.get(material.id);
+      used.set(material.id, before && quantity ? before.plus(quantity) : before ?? quantity);
     }
     const input = dishInput.parse({
       name: values.fields.name,
       category: values.fields.category,
       price: values.fields.price,
-      makes: values.fields.makes,
-      ingredients: [...used].map(([materialId, quantity]) => ({ materialId, quantity: plain(quantity) })),
+      makes: context.average ? 1 : values.fields.makes,
+      ingredients: [...used].map(([materialId, quantity]) => ({ materialId, ...(quantity ? { quantity: plain(quantity) } : {}) })),
     });
     const existing = (await db.product.findMany({ where: { isActive: true, isSystem: false }, include: { category: true, recipe: true } }))
       .find((product) => same(product.name, input.name));
@@ -310,9 +324,11 @@ const addRecipe: FormAction = {
       message: {
         en: `Recipe ${dish.name} saved. ` + (newNames
           ? `New raw materials: ${newNames}. Say what you paid for them, for example ${buyExample(added[0])}, so the cost is right.`
+          : isLearning(dish) ? "I will work out how much goes in: just say when something is finished."
           : `One costs ${cost.toFixed(2)} and sells for ${dish.price.toFixed(2)}: ${profit.isNegative() ? "a loss" : "profit"} of ${profit.abs().toFixed(2)}.`),
         ur: `${dish.name} کی ترکیب محفوظ ہو گئی۔ ` + (newNames
           ? `نیا خام مال: ${newNames}۔ اس کی قیمت خرید بھی بتائیں۔`
+          : isLearning(dish) ? "مقدار میں خود نکال لوں گا، بس بتا دیں جب کوئی چیز ختم ہو۔"
           : `ایک کی لاگت ${plain(cost)} اور ${profit.isNegative() ? "نقصان" : "منافع"} ${plain(profit.abs())} ہے۔`),
       },
       ...(existing && !existing.madeToOrder ? {} : {
@@ -320,7 +336,9 @@ const addRecipe: FormAction = {
           type: "dish" as const, id: dish.id, newMaterials: added.map(({ id }) => id),
           previous: existing ? {
             name: existing.name, category: existing.category.name, price: existing.price.toFixed(2), makes: plain(existing.recipeYield),
-            ingredients: existing.recipe.map((item) => ({ materialId: item.materialId, quantity: plain(item.quantity) })),
+            ingredients: existing.recipe.map((item) => ({
+              materialId: item.materialId, quantity: typedAmount(context.average, item), share: plain(item.share),
+            })),
           } : null,
         },
       }),
@@ -555,7 +573,8 @@ const setStock: FormAction = {
     requireFeature(shop, "Inventory");
     const { rows, doubtful, options } = await stockRows(shop, step, await stockedThings(shop.db, shop.kitchen));
     return ready({
-      title: { en: "Set the stock to this?", ur: "اسٹاک اتنا کر دیں؟" },
+      title: rows.every((row) => row.quantity && Number(row.quantity) === 0)
+        ? { en: "Is this finished?", ur: "کیا یہ ختم ہو گیا؟" } : { en: "Set the stock to this?", ur: "اسٹاک اتنا کر دیں؟" },
       columns: stockColumns(options),
       values: { fields: {}, rows },
     }, unsure(step) || doubtful);
@@ -575,6 +594,14 @@ const setStock: FormAction = {
       if (thing.kind === "material") {
         const entry = await adjustMaterial(db, thing.id, materialEntryInput.parse({ type: "COUNT", quantity: plain(counted) }), userId);
         if (entry) entries.push(entry);
+        if (entry?.use) {
+          const { used, sold } = entry.use;
+          messages.push({
+            en: `${thing.name}: ${amountText(used, thing.unit)} used for ${plain(sold)} sold, ${amountText(counted, thing.unit)} left.${sold.gt(0) ? " The average is updated." : ""}`,
+            ur: `${thing.name}: ${amountText(used, thing.unit)} استعمال ہوا، ${plain(sold)} فروخت ہوئے، باقی ${amountText(counted, thing.unit)}۔${sold.gt(0) ? " اوسط اپ ڈیٹ ہو گئی۔" : ""}`,
+          });
+          continue;
+        }
       } else {
         if (thing.unit === "PIECE" && !counted.isInteger()) throw new UserError(`${thing.name} is counted in whole pieces.`, 422);
         const product = await db.product.findUniqueOrThrow({ where: { id: thing.id } });

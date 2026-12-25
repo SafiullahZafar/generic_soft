@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { createDueRecurringExpenses } from "@/lib/recurring-expenses";
 import { allocateMoney, decimal, money, sumDecimals } from "@/lib/decimal-math";
 import { lossesBetween } from "@/server/services/losses";
+import { costCorrections } from "@/server/services/usage-service";
 
 function parseDate(value: string | null) {
   if (!value) return null;
@@ -55,7 +56,7 @@ export async function GET(request: Request) {
     }
     await createDueRecurringExpenses(prisma);
 
-    const [todayOrders, todayRefunds, todayExpenses, products, rangeOrders, rangeRefunds, rangeExpenses, totalOrders, allTimeGross, todayLosses, lowMaterials] = await Promise.all([
+    const [todayOrders, todayRefunds, todayExpenses, products, rangeOrders, rangeRefunds, rangeExpenses, totalOrders, allTimeGross, todayLosses, lowMaterials, correction] = await Promise.all([
       prisma.order.findMany({ where: { status: { not: "VOIDED" }, createdAt: { gte: todayFrom, lte: todayTo } }, include: { items: { include: { product: { include: { category: true } } } } } }),
       prisma.order.findMany({ where: { refundedAt: { gte: todayFrom, lte: todayTo } }, include: { items: { include: { product: { include: { category: true } } } } } }),
       prisma.expense.findMany({ where: { voidedAt: null, date: { gte: todayFrom, lte: todayTo } }, select: { amount: true } }),
@@ -74,12 +75,15 @@ export async function GET(request: Request) {
         select: { id: true, name: true, unit: true, stock: true },
         orderBy: { name: "asc" },
       }),
+      costCorrections(prisma, from < todayFrom ? from : todayFrom, to > todayTo ? to : todayTo),
     ]);
+    const saleCost = (order: OrderWithItems, item: OrderWithItems["items"][number]) =>
+      money(decimal(item.costPrice ?? 0).plus(item.madeToOrder ? correction(item.productId, order.createdAt) : 0).mul(item.quantity));
 
     const sumTotal = (orders: OrderWithItems[]) => sumDecimals(orders.map((order) => order.total));
     // A refunded dish was already cooked, so its ingredients stay spent.
     const sumCost = (orders: OrderWithItems[], refunded = false) => sumDecimals(orders.flatMap((order) =>
-      order.items.filter((item) => !(refunded && item.madeToOrder)).map((item) => money(decimal(item.costPrice ?? 0).mul(item.quantity)))));
+      order.items.filter((item) => !(refunded && item.madeToOrder)).map((item) => saleCost(order, item))));
     const todaySales = sumTotal(todayOrders).minus(sumTotal(todayRefunds));
     const todayCost = sumCost(todayOrders).minus(sumCost(todayRefunds, true));
     const todayTax = sumDecimals(todayOrders.map((order) => order.tax)).minus(sumDecimals(todayRefunds.map((order) => order.tax)));
@@ -96,7 +100,7 @@ export async function GET(request: Request) {
       const weights = order.items.map((item) => money(decimal(item.unitPrice).mul(item.quantity)));
       const revenues = allocateMoney(order.total, weights);
       order.items.forEach((item, index) => {
-        const cost = money(decimal(item.costPrice ?? 0).mul(item.quantity));
+        const cost = saleCost(order, item);
         cogs = cogs.plus(cost.mul(direction));
         if (item.product.isSystem) return;
         const row = productTotals.get(item.productId) ?? { name: item.productName, units: new Prisma.Decimal(0), sales: new Prisma.Decimal(0) };

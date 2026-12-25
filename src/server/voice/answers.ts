@@ -5,7 +5,7 @@ import { PAGE_NAMES, type Feature } from "@/lib/access";
 import { decimal, money } from "@/lib/decimal-math";
 import { UserError } from "@/lib/user-error";
 import type { VoiceAnswer, Words } from "@/lib/voice-form";
-import { dishCost, portionsLeft, recipeInclude } from "@/server/services/material-service";
+import { dishCost, isLearning, portionsLeft, recipeInclude } from "@/server/services/material-service";
 import { buildReport, listReceivables } from "@/server/services/report-service";
 import { matchName } from "@/server/voice/resolve";
 import { requireFeature, type VoiceShop, type VoiceStep } from "@/server/voice/shop-actions";
@@ -87,6 +87,21 @@ export async function answerQuestion(shop: VoiceShop, step: VoiceStep): Promise<
     if (!dish) throw nothing(`There is no dish called "${asked ?? ""}".`, `${asked ?? ""} نام کی کوئی ڈش نہیں ملی۔`);
     const cost = dish.madeToOrder ? dishCost(dish) : dish.costPrice ?? decimal(0);
     const profit = dish.price.minus(cost);
+    const amounts = dish.recipe.map((item) => plainRow(
+      `${item.quantity.isZero() ? "" : `${number(item.quantity)} ${units[item.material.unit]} `}${item.material.name}${dish.recipeYield.eq(1) ? "" : ` (makes ${number(dish.recipeYield)})`}`,
+      item.quantity.isZero() ? "…" : money(item.quantity.mul(item.material.averageCost)).toFixed(2),
+    ));
+    if (dish.madeToOrder && isLearning(dish)) {
+      const unknown = dish.recipe.filter((item) => item.quantity.isZero()).map((item) => item.material.name).join(", ");
+      return {
+        title: { en: dish.name, ur: dish.name },
+        spoken: {
+          en: `The cost of ${dish.name} is not known yet. I learn it when this is finished one time: ${unknown}.`,
+          ur: `${dish.name} کی لاگت ابھی معلوم نہیں۔ جب یہ ایک بار ختم ہو گا تو پتا چل جائے گی: ${unknown}۔`,
+        },
+        rows: [row("Selling price", "فروخت کی قیمت", dish.price.toFixed(2)), ...amounts],
+      };
+    }
     return {
       title: { en: dish.name, ur: dish.name },
       spoken: {
@@ -98,10 +113,7 @@ export async function answerQuestion(shop: VoiceShop, step: VoiceStep): Promise<
         row(profit.isNegative() ? "Loss on one" : "Profit on one", profit.isNegative() ? "ایک پر نقصان" : "ایک پر منافع", profit.abs().toFixed(2)),
         ...(dish.madeToOrder ? [
           row("Can be made now", "ابھی بن سکتے ہیں", number(portionsLeft(dish))),
-          ...dish.recipe.map((item) => plainRow(
-            `${number(item.quantity)} ${units[item.material.unit]} ${item.material.name}${dish.recipeYield.eq(1) ? "" : ` (makes ${number(dish.recipeYield)})`}`,
-            money(item.quantity.mul(item.material.averageCost)).toFixed(2),
-          )),
+          ...amounts,
         ] : []),
       ],
     };
@@ -212,12 +224,14 @@ export async function answerQuestion(shop: VoiceShop, step: VoiceStep): Promise<
     };
   }
   const net = decimal(summary.netProfit);
+  // Until these are finished once, their cost is missing and the profit looks too high.
+  const missing = report.learning.join(", ");
   const result = net.isNegative() ? { en: "loss", ur: "نقصان" } : { en: "profit", ur: "منافع" };
   return {
     title: { en: `${kind === "sales" ? "Sales" : "Profit"} · ${words.en}`, ur: `${kind === "sales" ? "فروخت" : "منافع"} · ${words.ur}` },
     spoken: kind === "sales"
       ? { en: `${words.en}: sales were ${summary.grossRevenue} in ${summary.orders} bills.`, ur: `${words.ur} کی فروخت ${number(summary.grossRevenue)} ہے، ${summary.orders} بل۔` }
-      : { en: `${words.en}: ${result.en} of ${net.abs().toFixed(2)} from sales of ${summary.grossRevenue}.`, ur: `${words.ur} کا ${result.ur} ${number(net.abs())} ہے۔ فروخت ${number(summary.grossRevenue)}۔` },
+      : { en: `${words.en}: ${result.en} of ${net.abs().toFixed(2)} from sales of ${summary.grossRevenue}.${missing ? ` The cost of ${missing} is not in it yet.` : ""}`, ur: `${words.ur} کا ${result.ur} ${number(net.abs())} ہے۔ فروخت ${number(summary.grossRevenue)}۔${missing ? ` اس میں ابھی ${missing} کی لاگت شامل نہیں۔` : ""}` },
     rows: [
       row("Bills", "بل", String(summary.orders)), row("Sales", "فروخت", summary.grossRevenue),
       ...(decimal(summary.tax).isZero() ? [] : [row("Tax", "ٹیکس", summary.tax)]),

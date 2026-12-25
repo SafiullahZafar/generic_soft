@@ -10,6 +10,7 @@ import { marginText, profitHealth, quantityText, useLoaded, type Dish, type Mate
 type CatalogProduct = { id: number; name: string; category: string; price: number; costPrice: number; emoji: string; unit: Unit; madeToOrder: boolean };
 type Report = {
   summary: { grossRevenue: string; tax: string; costOfGoods: string; waste: string; expenseTotal: string; netProfit: string; materialsBought: string };
+  learning: string[];
   products: { productId: number; name: string; category: string; unitsSold: string; netSales: string; costOfGoods: string; waste: string; estimatedProfit: string }[];
 };
 type Period = "today" | "7" | "30" | "month" | "custom";
@@ -82,6 +83,7 @@ export default function ProfitPage({ products, kitchen, money }: { products: Cat
       {cards.map(([label, amount]) => <span className="panel" key={label}><small>{label}</small><strong>{money(amount)}</strong></span>)}
     </div>}
     {kitchen && summary && <p className="modal-label">Raw materials count as a cost when they are used in a sale, not on the day you buy them.</p>}
+    {kitchen && Boolean(data?.learning.length) && <p className="modal-label"><strong>Profit is too high for now:</strong> it is not known yet how much is used of {data!.learning.join(", ")}. The cost is added to these sales when you mark it as finished in Raw materials.</p>}
     <section className="panel products-table-panel">
       <div className="control-filters">
         <label className="search-field"><Search size={15} /><input type="search" placeholder="Search products" aria-label="Search" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
@@ -141,7 +143,7 @@ function Ingredients({ product, money }: { product: CatalogProduct; money: Money
     <tbody>{dish?.ingredients.map((item) => {
       const material = byId.get(item.materialId);
       const quantity = Number(item.quantity) / Number(dish.makes);
-      return material && <tr key={item.materialId}><td>{material.name}</td><td>{quantityText(quantity, material.unit)}</td><td>{money(material.averageCost)}</td>
+      return material && <tr key={item.materialId}><td>{material.name}</td><td>{quantity > 0 ? quantityText(quantity, material.unit) : "Still learning"}</td><td>{money(material.averageCost)}</td>
         <td className="amount-cell">{money(quantity * Number(material.averageCost))}</td></tr>;
     })}</tbody>
   </table></div>;

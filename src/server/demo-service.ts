@@ -129,8 +129,8 @@ export async function deleteDemo(userId: string) {
     await transaction.expense.deleteMany({ where: { shopId } });
     await transaction.recurringExpense.deleteMany({ where: { shopId } });
     await transaction.expenseCategory.deleteMany({ where: { shopId } });
-    await transaction.product.deleteMany({ where: { shopId } });
     await transaction.materialEntry.deleteMany({ where: { shopId } });
+    await transaction.product.deleteMany({ where: { shopId } });
     await transaction.material.deleteMany({ where: { shopId } });
     await transaction.category.deleteMany({ where: { shopId } });
     await transaction.customer.deleteMany({ where: { shopId } });
