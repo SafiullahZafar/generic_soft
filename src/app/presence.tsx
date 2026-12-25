@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { MessageSquare } from "lucide-react";
 import { HEARTBEAT_MS } from "@/lib/presence";
 import type { BusinessType, RecipeMode } from "@prisma/client";
@@ -8,22 +8,49 @@ import type { Feature } from "@/lib/access";
 
 type Message = { id: number; message: string; createdAt: string };
 
+// Every page of the app has its own Presence, so what was read is kept here for all of them.
+let read: ReadonlySet<number> = new Set();
+/** Read, but the server has not confirmed it yet. */
+const unsent = new Set<number>();
+const listeners = new Set<() => void>();
+const currentRead = () => read;
+function onRead(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+async function sendPresence() {
+  const readIds = [...unsent];
+  const response = await fetch("/api/presence", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ readIds }),
+    // Still arrives when the user opens another page right after pressing OK.
+    keepalive: true,
+  });
+  if (response.ok) for (const id of readIds) unsent.delete(id);
+  return response;
+}
+
+function markRead(id: number) {
+  read = new Set([...read, id]);
+  unsent.add(id);
+  for (const listener of listeners) listener();
+  // When this fails, the next report sends it again.
+  void sendPresence().catch(() => undefined);
+}
+
 /** Tells the server this page is open, and shows messages the super admin sent to this user. */
 export default function Presence({ features, businessType, recipeMode }: { features: Feature[]; businessType: BusinessType; recipeMode: RecipeMode }) {
   const [messages, setMessages] = useState<Message[]>([]);
-  const readIds = useRef(new Set<number>());
+  const readIds = useSyncExternalStore(onRead, currentRead, currentRead);
   const loadedFeatures = features.join(",");
 
   useEffect(() => {
     let active = true;
     async function report() {
-      const sending = [...readIds.current];
       try {
-        const response = await fetch("/api/presence", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ readIds: sending }),
-        });
+        const response = await sendPresence();
         if (!active) return;
         if (response.status === 401) {
           // The account was switched off or its password changed.
@@ -40,8 +67,7 @@ export default function Presence({ features, businessType, recipeMode }: { featu
           window.location.reload();
           return;
         }
-        setMessages(body.messages.filter((message) => !readIds.current.has(message.id)));
-        for (const id of sending) readIds.current.delete(id);
+        setMessages(body.messages);
       } catch {
         // Offline for a moment; the next report tries again.
       }
@@ -54,19 +80,17 @@ export default function Presence({ features, businessType, recipeMode }: { featu
     };
   }, [loadedFeatures, businessType, recipeMode]);
 
-  if (!messages.length) return null;
+  const unread = messages.filter((message) => !readIds.has(message.id));
+  if (!unread.length) return null;
   return <div className="user-messages" role="status">
-    {messages.map((message) => <article key={message.id}>
+    {unread.map((message) => <article key={message.id}>
       <MessageSquare size={17} />
       <div>
         <strong>Message from admin</strong>
         <p dir="auto">{message.message}</p>
         <small>{new Date(message.createdAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</small>
       </div>
-      <button className="button button-accent" onClick={() => {
-        readIds.current.add(message.id);
-        setMessages((current) => current.filter((item) => item.id !== message.id));
-      }}>OK</button>
+      <button className="button button-accent" onClick={() => markRead(message.id)}>OK</button>
     </article>)}
   </div>;
 }
