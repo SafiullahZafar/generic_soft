@@ -15,6 +15,8 @@ import {
   CreditCard,
   Download,
   Ellipsis,
+  Eye,
+  EyeOff,
   FileText,
   LayoutDashboard,
   LogOut,
@@ -569,6 +571,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [databaseConnected, setDatabaseConnected] = useState(false);
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [connectionError, setConnectionError] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
@@ -1036,6 +1039,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       setWorkspaceLoading(true);
       await loadWorkspace(user);
       setLoginPassword("");
+      setShowPassword(false);
     } catch (error) {
       setConnectionError(error instanceof Error ? error.message : "Unable to connect to the database.");
     } finally {
@@ -1871,27 +1875,125 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   }
 
   if (authLoading || workspaceLoading) {
-    return <main className="auth-screen"><div className="auth-card"><span className="auth-spinner" /><h1>Loading your workspace</h1><p>Verifying your session and loading business data.</p></div></main>;
+    return (
+      <main className="auth-screen">
+        <div className="auth-loading-card">
+          <div className="auth-loading-ring"><span /><span /><span /></div>
+          <h1>Loading workspace</h1>
+          <p>Verifying your session…</p>
+        </div>
+      </main>
+    );
   }
 
   if (!databaseConnected) {
-    return <main className="auth-screen">
-      <form className="auth-card" onSubmit={connectToDatabase}>
-        <div className="auth-brand">{storeSettings.logoUrl || loginLogoAvailable ? <Image src="/logo" alt={storeSettings.businessName || "Business logo"} width={180} height={48} unoptimized /> : <strong>{storeSettings.businessName || "Point of Sale"}</strong>}</div>
-        <p className="eyebrow">SECURE SIGN IN</p><h1>Welcome back</h1><p>Sign in with your staff account to access the store workspace.</p>
-        <label>Email<input type="email" autoComplete="username" required value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} /></label>
-        <label>Password<input type="password" autoComplete="current-password" required value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} /></label>
-        {(connectionError || workspaceError) && <p className="connection-error" role="alert">{connectionError || workspaceError}</p>}
-        <button className="button button-accent auth-submit" disabled={connecting}>{connecting ? "Signing in…" : "Sign in"}</button>
-        {demoAvailable && <div className="auth-demo">
-          <div className="demo-choices">
-            <button type="button" className="button button-outline auth-submit" disabled={connecting} onClick={() => void openDemo("MART")}>Try mart demo</button>
-            <button type="button" className="button button-outline auth-submit" disabled={connecting} onClick={() => void openDemo("KITCHEN")}>Try cooking demo</button>
+    return (
+      <main className="auth-screen">
+        <div className="auth-layout">
+          <aside className="auth-panel">
+            <div className="auth-panel-content">
+              <div className="auth-panel-logo">
+                <ShoppingBag size={28} strokeWidth={2} />
+              </div>
+              <h2 className="auth-panel-title">Your business,<br />beautifully managed.</h2>
+              <p className="auth-panel-subtitle">Sales, inventory, expenses, and reports — all in one workspace built for speed.</p>
+              <ul className="auth-feature-list">
+                <li><span className="auth-feature-dot" /><span>Real-time sales &amp; inventory</span></li>
+                <li><span className="auth-feature-dot" /><span>Smart expense tracking</span></li>
+                <li><span className="auth-feature-dot" /><span>Detailed profit reports</span></li>
+                <li><span className="auth-feature-dot" /><span>Multi-role staff access</span></li>
+              </ul>
+            </div>
+            <div className="auth-panel-footer">
+              <span>Powered by PixoraSoftTech</span>
+            </div>
+          </aside>
+
+          <div className="auth-form-side">
+            <form className="auth-card" onSubmit={connectToDatabase}>
+              <div className="auth-brand">
+                {storeSettings.logoUrl || loginLogoAvailable
+                  ? <Image src="/logo" alt={storeSettings.businessName || "Business logo"} width={160} height={44} unoptimized />
+                  : <div className="auth-brand-mark"><ShoppingBag size={22} strokeWidth={2} /><strong>{storeSettings.businessName || "Point of Sale"}</strong></div>}
+              </div>
+
+              <div className="auth-heading">
+                <span className="auth-badge">SECURE SIGN IN</span>
+                <h1>Welcome back</h1>
+                <p>Sign in with your staff account to continue.</p>
+              </div>
+
+              <div className="auth-fields">
+                <div className="auth-field-group">
+                  <label className="auth-label" htmlFor="auth-email">Email address</label>
+                  <input
+                    id="auth-email"
+                    className="auth-input"
+                    type="email"
+                    autoComplete="username"
+                    placeholder="you@company.com"
+                    required
+                    value={loginEmail}
+                    onChange={(event) => setLoginEmail(event.target.value)}
+                  />
+                </div>
+
+                <div className="auth-field-group">
+                  <label className="auth-label" htmlFor="auth-password">Password</label>
+                  <div className="auth-password-wrap">
+                    <input
+                      id="auth-password"
+                      className="auth-input auth-input-password"
+                      type={showPassword ? "text" : "password"}
+                      autoComplete="current-password"
+                      placeholder="••••••••"
+                      required
+                      value={loginPassword}
+                      onChange={(event) => setLoginPassword(event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="auth-eye-btn"
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      tabIndex={-1}
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {(connectionError || workspaceError) && (
+                <div className="auth-error" role="alert">
+                  <ShieldCheck size={14} />
+                  <span>{connectionError || workspaceError}</span>
+                </div>
+              )}
+
+              <button className="auth-submit-btn" disabled={connecting}>
+                {connecting ? <><span className="auth-btn-spinner" />Signing in…</> : "Sign in"}
+              </button>
+
+              {demoAvailable && (
+                <div className="auth-demo">
+                  <div className="auth-demo-divider"><span>or try a demo</span></div>
+                  <div className="demo-choices">
+                    <button type="button" className="auth-demo-btn" disabled={connecting} onClick={() => void openDemo("MART")}>
+                      <ShoppingBag size={14} />Mart demo
+                    </button>
+                    <button type="button" className="auth-demo-btn" disabled={connecting} onClick={() => void openDemo("KITCHEN")}>
+                      <CookingPot size={14} />Kitchen demo
+                    </button>
+                  </div>
+                  <small>No account needed — your own private demo shop.</small>
+                </div>
+              )}
+            </form>
           </div>
-          <small>No account needed. You get your own private demo shop in this browser.</small>
-        </div>}
-      </form>
-    </main>;
+        </div>
+      </main>
+    );
   }
 
   return (
