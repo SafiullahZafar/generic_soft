@@ -1891,7 +1891,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       <main className="auth-screen">
         <div className="auth-layout">
 
-          {/* Left white panel — brand + tagline */}
+          {/* Left panel — brand + tagline */}
           <div className="auth-left">
             <div className="auth-left-top">
               <div className="auth-left-logo">
@@ -1912,7 +1912,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             </div>
           </div>
 
-          {/* Right dark panel — form */}
+          {/* Right panel — form */}
           <div className="auth-right">
             <form className="auth-card" onSubmit={connectToDatabase}>
 
