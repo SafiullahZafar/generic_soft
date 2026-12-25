@@ -1,5 +1,4 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse, saleInput } from "@/lib/validation";
 import type { Prisma } from "@prisma/client";
 import { createOrder } from "@/server/services/order-service";
@@ -7,6 +6,7 @@ import { createOrder } from "@/server/services/order-service";
 export async function GET(request: Request) {
   const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   const { searchParams } = new URL(request.url);
   const limit = Math.min(100, Math.max(1, Number(searchParams.get("limit")) || 50));
   const page = Math.max(1, Number(searchParams.get("page")) || 1);
@@ -38,8 +38,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"], "Sales");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const input = saleInput.parse(await request.json());
     const order = await prisma.$transaction(

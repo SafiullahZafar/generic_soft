@@ -1,5 +1,4 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse } from "@/lib/validation";
 import { z } from "zod";
 import { decimal, money, sumDecimals } from "@/lib/decimal-math";
@@ -20,8 +19,9 @@ const returnInput = z.object({
 });
 
 export async function POST(request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Purchases");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { id } = await context.params;
     const input = returnInput.parse(await request.json());

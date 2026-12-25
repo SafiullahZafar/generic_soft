@@ -3,8 +3,13 @@ import type { productInput } from "@/lib/validation";
 import type { z } from "zod";
 import { aliasRows } from "@/server/services/aliases";
 
+/** Finds a category by name in the current shop, or adds it. */
+export async function findOrCreateCategory(client: Pick<Prisma.TransactionClient, "category">, name: string) {
+  return (await client.category.findFirst({ where: { name } })) ?? client.category.create({ data: { name } });
+}
+
 export async function createProduct(transaction: Prisma.TransactionClient, input: z.infer<typeof productInput>) {
-  const category = await transaction.category.upsert({ where: { name: input.category }, create: { name: input.category }, update: {} });
+  const category = await findOrCreateCategory(transaction, input.category);
   return transaction.product.create({
     data: {
       sku: input.sku,

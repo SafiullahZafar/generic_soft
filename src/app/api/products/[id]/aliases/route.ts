@@ -1,13 +1,13 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { aliasesInput, errorResponse } from "@/lib/validation";
 import { aliasRows } from "@/server/services/aliases";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Products", "Settings");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const productId = Number((await context.params).id);
     if (!Number.isInteger(productId) || productId <= 0) {

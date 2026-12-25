@@ -1,6 +1,6 @@
-import { prisma } from "@/lib/prisma";
+import type { PrismaClient } from "@prisma/client";
 
-export async function createDueRecurringExpenses(now = new Date()) {
+export async function createDueRecurringExpenses(prisma: PrismaClient, now = new Date()) {
   const year = now.getFullYear();
   const month = now.getMonth();
   await prisma.$transaction(async (transaction) => {

@@ -1,6 +1,6 @@
 # Point of Sale
 
-A responsive point-of-sale and store-operations app built with Next.js App Router, TypeScript, Tailwind CSS, Recharts, Prisma, and MySQL. Business data is loaded from MySQL; the app does not show demo data when disconnected.
+A responsive point-of-sale and store-operations app built with Next.js App Router, TypeScript, Tailwind CSS, Recharts, Prisma, and MySQL. Business data is loaded from MySQL; the app does not show demo data when disconnected. Visitors can try it in a private demo shop without an account.
 
 ## App routes
 
@@ -21,7 +21,7 @@ Each sidebar module has a direct URL and its own App Router `page.tsx` entry:
 | Expenses | `/expenses` |
 | Reports | `/reports` |
 | Settings | `/settings` |
-| Users | `/users` |
+| Control (super admin only) | `/control` |
 
 The root route (`/`) sends signed-out visitors to `/login` and signed-in users to `/dashboard`. Role restrictions apply to direct navigation as well as the sidebar.
 
@@ -87,13 +87,15 @@ For a confirmed development migration, use `npm run db:migrate:deploy`. It displ
 
 To compare the real backup against the old and Phase 0 schemas using only the guarded test database, run `npm run db:rehearse -- "backups\\<backup-file>.json"`. The rehearsal resets only `DATABASE_URL_TEST`, applies the pre-Phase 0 migrations, restores the backup there, runs Phase 0 migrations, and compares totals and report queries. It never uses `DATABASE_URL` for connections.
 
-The customer-credit migration is applied to the current development database. The voice-support migration is still pending there, while the generated Prisma client matches the new schema. **Do not start the dev server against the old development schema.** Finish the guarded backup-and-migration procedure above, verify its totals and migration status, and only then start the server.
+After pulling code that contains a new migration, stop the server and run, in this order: `npm run db:backup`, `npm run db:migrate:deploy`, and, when the accounts below are new to the database, `npm run db:seed:accounts`. **Do not start the server against an older database schema.**
 
 ### Release checklist
 
 - [ ] Before deploying to any client, run `npm run test:db` once with `DATABASE_URL_TEST` pointing to a real MySQL 8.0+ database. Local MariaDB 10.4 testing does not replace this check.
 
 The seed creates `admin@northstar.local`, `manager@northstar.local`, and `cashier@northstar.local`, using the corresponding password values from `.env`. Seeding stops with an error if any password is missing or shorter than 12 characters. These sample accounts and sample records are for local development; change or remove them before deployment.
+
+It also creates `ahmad@gmail.com` (a normal Admin of the main shop, password `SEED_AHMAD_PASSWORD`) and the super admin (`SEED_SUPER_ADMIN_EMAIL`, `SEED_SUPER_ADMIN_PASSWORD`). To add only these two to a database that is already in use, run `npm run db:seed:accounts`; unlike `db:seed`, it changes no stock, settings, or other accounts. Ahmad is created once and never overwritten, so edits made in the app stay. The super admin's email and password are set from `.env` each time.
 
 ## Features
 
@@ -110,6 +112,14 @@ The seed creates `admin@northstar.local`, `manager@northstar.local`, and `cashie
 - **Responsive UI:** dark scrollable desktop sidebar and fixed mobile bottom navigation with the lime accent `#D2FF4C`.
 - **Voice assistant:** server-side voice-brain gateway, review-before-save drafts, Urdu voice capture and customer matching, and time-limited undo for voice-created records.
 
+### Demo, super admin, and command limits
+
+- **Demo:** "Try the demo" on the sign-in page opens a private shop with a few sample products, named `demo_1`, `demo_2`, and so on. A signed cookie remembers the browser for a year, so closing it or signing out continues the same demo and the same command count. Clearing cookies or using a private window starts a new demo; one network can start at most 10 per day.
+- **Private data:** every shop table has a `shopId`. `requireRole()` returns a database client (`shopDb`) that adds the caller's shop to every query. Request code must use that client and never the plain `prisma` client for shop data. The main shop is `main`; demo users can never create sign-in accounts.
+- **Control page:** the super admin sees all accounts and demo users, who is live now, and a log of visits with time, device, and number of commands. For each user the super admin can edit the name, email, and password, choose which parts of the software are available, set the voice and text limits, choose or change the shop, send a message that appears only to that user, switch the login off, or delete it. An account with sales history is switched off instead of deleted, so the records stay complete.
+- **Accounts and shops:** only the super admin can add, edit, or delete accounts; there is no Users page for other admins. A new Admin gets an empty private shop by default, while Managers and Cashiers join an existing one. Accounts in the same shop share all its data. Moving an account to another shop signs it out and leaves its earlier records in the old shop. The super admin can switch their own shop the same way to look into any shop.
+- **Limits:** voice and typed commands are counted separately over the last 60 minutes. A demo user gets 4 of each by default; the default and each user's own limit can be a number, unlimited, or off. Commands that fail because the voice service is down are not counted.
+
 ### Voice assistant configuration and operation
 
 Voice is disabled unless `VOICE_ENABLED=true` and all of `VOICE_BRAIN_URL`, `VOICE_BRAIN_KEY`, and `VOICE_CLIENT_ID` are configured on the server. The browser only calls this POS app's `/api/voice/*` routes; it never receives the internal key or client ID. Audio is forwarded with `language="auto"`, so Urdu, English, and mixed speech are each heard as spoken. The UI offers English and Urdu, with RTL layout and a locally bundled Noto Naskh Arabic font for Urdu.
@@ -124,7 +134,7 @@ Audio is limited by `VOICE_MAX_AUDIO_BYTES` (default 1,000,000 bytes) and accept
 0 * * * * cd /srv/generic_soft && /usr/bin/node scripts/purge-voice-drafts.mjs
 ```
 
-Set `VOICE_MAX_AMOUNT` (default `200000`), `VOICE_MAX_PER_MINUTE` (default `15`), and `VOICE_MAX_PER_HOUR` (default `120`) to tune server-side limits. These limits count spoken or typed commands, not confirmations. The per-user rate limit is stored in the database and works across app instances. Production voice-brain URLs must use HTTPS unless the service uses a private network address; a local VPS deployment can run voice-brain on `127.0.0.1:8001`.
+Set `VOICE_MAX_AMOUNT` (default `200000`), `VOICE_MAX_PER_MINUTE` (default `15`), and `VOICE_MAX_PER_HOUR` (default `120`) to tune server-side limits. These limits count spoken or typed commands, not confirmations. The hourly value applies to users without a limit of their own; the per-minute value applies to everyone. The per-user rate limit is stored in the database and works across app instances. Production voice-brain URLs must use HTTPS unless the service uses a private network address; a local VPS deployment can run voice-brain on `127.0.0.1:8001`.
 
 For VPS deployment, run the POS app and MySQL on the server, run voice-brain bound to `127.0.0.1` (not a public interface), and put the POS app behind a reverse proxy that terminates HTTPS. Configure the voice environment variables in the server's environment, keep `VOICE_BRAIN_KEY` private, and leave voice disabled until connectivity and permissions have been tested.
 
@@ -145,7 +155,8 @@ For VPS deployment, run the POS app and MySQL on the server, run voice-brain bou
 | `npm run db:generate` | Generate the Prisma client |
 | `npm run db:migrate` | Create or apply a development migration |
 | `npm run db:migrate:deploy` | Apply pending development migrations with a test-database safety guard |
-| `npm run db:seed` | Seed sample catalog and operations data |
+| `npm run db:seed` | Seed sample catalog and operations data (resets sample stock and passwords) |
+| `npm run db:seed:accounts` | Add only Ahmad and the super admin |
 
 ## REST API
 
@@ -154,6 +165,9 @@ All business endpoints require the HTTP-only session cookie created by login. In
 | Routes | Purpose |
 | --- | --- |
 | `/api/auth/login`, `/api/auth/logout` | Create and clear the session |
+| `/api/auth/demo` | Open this browser's demo shop |
+| `/api/presence` | Live status and messages for the signed-in user |
+| `/api/control/accounts`, `/api/control/accounts/:id`, `/api/control/settings`, `/api/control/messages`, `/api/control/visits` | Super admin only: accounts, limits, access, messages, and the activity log |
 | `/api/products` and `/api/products/:id` | Product catalog |
 | `/api/orders` and `/api/orders/:id` | Sales, refunds, and order management |
 | `/api/customers`, `/api/customers/:id`, `/api/customers/:id/payments` | Customers, ledger balances, archival, and payments |

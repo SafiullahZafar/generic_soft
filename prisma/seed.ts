@@ -2,6 +2,7 @@ import { ExpensePaymentMethod, OrderPaymentMethod, PaymentMethod, PrismaClient, 
 import { hash } from "bcryptjs";
 import { calculateLineTotals, calculateOrderTotals, decimal } from "../src/lib/decimal-math";
 import { aliasRows } from "../src/server/services/aliases";
+import { MAIN_SHOP, requiredSeedPassword, seedAccounts } from "./accounts";
 
 const prisma = new PrismaClient();
 
@@ -47,27 +48,20 @@ const expenseCategoryAliases: Record<string, string[]> = {
   Electricity: ["bijli"],
 };
 
-function requiredSeedPassword(name: string) {
-  const password = process.env[name];
-  if (!password || password.length < 12) {
-    throw new Error(`${name} must be set to a password of at least 12 characters before seeding.`);
-  }
-  return password;
-}
-
 async function main() {
   const adminPassword = requiredSeedPassword("SEED_ADMIN_PASSWORD");
   const managerPassword = requiredSeedPassword("SEED_MANAGER_PASSWORD");
   const cashierPassword = requiredSeedPassword("SEED_CASHIER_PASSWORD");
+  await seedAccounts(prisma);
   const categories = Array.from(new Set(products.map((product) => product.category)));
   for (const name of categories) {
-    await prisma.category.upsert({ where: { name }, create: { name }, update: {} });
+    await prisma.category.upsert({ where: { shopId_name: { shopId: MAIN_SHOP, name } }, create: { name }, update: {} });
   }
 
   for (const product of products) {
-    const category = await prisma.category.findUniqueOrThrow({ where: { name: product.category } });
+    const category = await prisma.category.findUniqueOrThrow({ where: { shopId_name: { shopId: MAIN_SHOP, name: product.category } } });
     const savedProduct = await prisma.product.upsert({
-      where: { sku: product.sku },
+      where: { shopId_sku: { shopId: MAIN_SHOP, sku: product.sku } },
       create: {
         sku: product.sku,
         name: product.name,
@@ -99,12 +93,12 @@ async function main() {
   }
 
   const systemCategory = await prisma.category.upsert({
-    where: { name: "General" },
+    where: { shopId_name: { shopId: MAIN_SHOP, name: "General" } },
     create: { name: "General" },
     update: {},
   });
   await prisma.product.upsert({
-    where: { sku: "SYSTEM-QUICK-SALE" },
+    where: { shopId_sku: { shopId: MAIN_SHOP, sku: "SYSTEM-QUICK-SALE" } },
     create: {
       sku: "SYSTEM-QUICK-SALE",
       name: "Quick sale",
@@ -142,7 +136,7 @@ async function main() {
 
   for (const name of expenseCategoryNames) {
     const category = await prisma.expenseCategory.upsert({
-      where: { name },
+      where: { shopId_name: { shopId: MAIN_SHOP, name } },
       create: { name, isSystem: true },
       update: { isSystem: true },
     });
@@ -155,19 +149,19 @@ async function main() {
     }
   }
   await prisma.storeSettings.upsert({
-    where: { id: 1 },
-    create: { id: 1, businessName: "Northstar Goods", address: "18 Valencia Street, San Francisco, CA", phone: "+1 415 555 0140", currency: "USD", taxRate: decimal("8") },
+    where: { shopId: MAIN_SHOP },
+    create: { businessName: "Northstar Goods", address: "18 Valencia Street, San Francisco, CA", phone: "+1 415 555 0140", currency: "USD", taxRate: decimal("8") },
     update: {},
   });
 
   const seededSuppliers = await Promise.all(suppliers.map((supplier) => prisma.supplier.upsert({
-    where: { email: supplier.email },
+    where: { shopId_email: { shopId: MAIN_SHOP, email: supplier.email } },
     create: supplier,
     update: { name: supplier.name, phone: supplier.phone, address: supplier.address, isActive: true },
   })));
 
-  if (await prisma.purchase.count() === 0) {
-    const catalog = await prisma.product.findMany();
+  if (await prisma.purchase.count({ where: { shopId: MAIN_SHOP } }) === 0) {
+    const catalog = await prisma.product.findMany({ where: { shopId: MAIN_SHOP } });
     const bySku = new Map(catalog.map((product) => [product.sku, product]));
     const purchaseSeeds = [
       { invoiceNumber: "INV-DEMO-1001", supplier: seededSuppliers[0], status: PurchaseStatus.RECEIVED, dateOffset: 12, amountPaid: 100, method: PaymentMethod.CARD, items: [["NS-HOME-001", 8, 17], ["NS-HOME-003", 12, 5.5]] as const },
@@ -226,12 +220,12 @@ async function main() {
     }
   }
 
-  if (await prisma.expense.count() === 0) {
+  if (await prisma.expense.count({ where: { shopId: MAIN_SHOP } }) === 0) {
     const now = new Date();
-    const rentCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Rent" } });
-    const salariesCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Salaries" } });
-    const electricityCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Electricity" } });
-    const internetCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Internet" } });
+    const rentCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { shopId_name: { shopId: MAIN_SHOP, name: "Rent" } } });
+    const salariesCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { shopId_name: { shopId: MAIN_SHOP, name: "Salaries" } } });
+    const electricityCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { shopId_name: { shopId: MAIN_SHOP, name: "Electricity" } } });
+    const internetCategory = await prisma.expenseCategory.findUniqueOrThrow({ where: { shopId_name: { shopId: MAIN_SHOP, name: "Internet" } } });
     await prisma.$transaction(async (transaction) => {
       const recurringRows = [
         { categoryId: rentCategory.id, amount: 3200, description: "Monthly store rent", dayOfMonth: 1, paymentMethod: ExpensePaymentMethod.BANK_TRANSFER },
@@ -257,13 +251,13 @@ async function main() {
         data: [
           { categoryId: electricityCategory.id, amount: decimal("186.45"), description: "December electricity bill", date: new Date(now.getFullYear(), now.getMonth(), 8), paymentMethod: ExpensePaymentMethod.BANK_TRANSFER, createdById: admin.id },
           { categoryId: internetCategory.id, amount: decimal("79.99"), description: "Business internet", date: new Date(now.getFullYear(), now.getMonth(), 4), paymentMethod: ExpensePaymentMethod.CARD, createdById: admin.id },
-          { categoryId: await prisma.expenseCategory.findUniqueOrThrow({ where: { name: "Transport" } }).then((category) => category.id), amount: decimal("42"), description: "Local delivery and pickup", date: new Date(now.getFullYear(), now.getMonth(), 11), paymentMethod: ExpensePaymentMethod.CASH, createdById: manager.id },
+          { categoryId: await prisma.expenseCategory.findUniqueOrThrow({ where: { shopId_name: { shopId: MAIN_SHOP, name: "Transport" } } }).then((category) => category.id), amount: decimal("42"), description: "Local delivery and pickup", date: new Date(now.getFullYear(), now.getMonth(), 11), paymentMethod: ExpensePaymentMethod.CASH, createdById: manager.id },
         ],
       });
     });
   }
 
-  if (await prisma.order.count() === 0) {
+  if (await prisma.order.count({ where: { shopId: MAIN_SHOP } }) === 0) {
     const catalog = await prisma.product.findMany({ where: { isActive: true } });
     const bySku = new Map(catalog.map((product) => [product.sku, product]));
     const sampleSales = [

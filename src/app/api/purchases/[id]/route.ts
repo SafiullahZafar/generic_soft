@@ -1,13 +1,13 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse, purchaseInput } from "@/lib/validation";
 import { calculateLineTotals } from "@/lib/decimal-math";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Purchases");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { id } = await context.params;
     const input = purchaseInput.parse(await request.json());
@@ -51,8 +51,9 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(_request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Purchases");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { id } = await context.params;
     await prisma.$transaction(async (transaction) => {

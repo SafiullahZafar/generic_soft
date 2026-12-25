@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { afterAll, describe, expect, it } from "vitest";
+import { shopDb } from "../../src/lib/shop-db";
 import { customerCreateInput, saleInput } from "../../src/lib/validation";
 import { createCustomer, createCustomerPayment, getCustomerBalance, setCustomerArchived } from "../../src/server/services/customer-service";
 import { createOrder } from "../../src/server/services/order-service";
 import { normalizeText } from "../../src/server/services/normalize-text";
 
-const prisma = new PrismaClient();
+const prisma = shopDb("main");
 
 afterAll(async () => {
   await prisma.$disconnect();

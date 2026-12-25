@@ -1,11 +1,11 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse, expenseCategoryInput } from "@/lib/validation";
 import { aliasRows } from "@/server/services/aliases";
 
 export async function GET() {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Expenses", "Settings");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const categories = await prisma.expenseCategory.findMany({ include: { aliases: true }, orderBy: { name: "asc" } });
     return Response.json({ categories });
@@ -15,8 +15,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Expenses", "Settings");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const input = expenseCategoryInput.parse(await request.json());
     const category = await prisma.expenseCategory.create({

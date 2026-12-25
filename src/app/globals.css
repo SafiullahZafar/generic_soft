@@ -696,9 +696,6 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   .section-actions .button { flex: 1; justify-content: center; padding: 0 8px; }
 
   /* Users page */
-  .users-page .table-toolbar { flex-wrap: wrap; }
-  .users-page .table-toolbar .search-field { flex: 1 1 100%; }
-  .users-page .table-toolbar .select-small { flex: 1; }
 
   /* Modals */
   .modal { padding: 16px; }
@@ -878,3 +875,34 @@ html[dir="rtl"] .customers-page input, html[dir="rtl"] .customers-page select { 
   .voice-undo-toast { bottom: 128px; right: 14px; }
   .page-content { padding-bottom: 132px; }
 }
+
+.auth-demo { border-top: 1px solid var(--line); display: grid; gap: 8px; padding-top: 13px; text-align: center; }
+.auth-demo small { color: #74766f; font-size: 11px; line-height: 1.5; }
+.user-messages { display: grid; gap: 10px; inset-inline-end: 0; max-height: 70vh; max-width: 424px; overflow-y: auto; padding: 12px 22px 40px; position: fixed; top: 64px; width: 100vw; z-index: 120; }
+.user-messages article { align-items: start; background: #fff; border: 1px solid #dfe0da; border-radius: 14px; box-shadow: 0 14px 44px rgba(18,19,15,.2); display: grid; gap: 11px; grid-template-columns: auto minmax(0, 1fr) auto; padding: 15px; }
+.user-messages strong { color: #171815; font-size: 12px; }
+.user-messages p { color: #3b3c37; font-size: 13px; line-height: 1.55; margin: 5px 0 7px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.user-messages small { color: #888a83; font-size: 10px; }
+.control-page { display: grid; gap: 16px; }
+.control-live { display: grid; gap: 14px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.control-live > span { display: grid; gap: 6px; padding: 16px 18px; }
+.control-live small { color: #777970; font-size: 11px; }
+.control-live strong { font-size: 25px; letter-spacing: -1px; }
+.control-tabs { border-bottom: 1px solid #eeefeb; display: flex; gap: 4px; overflow-x: auto; padding: 10px 12px; }
+.control-tabs button { background: none; border: 0; border-radius: 8px; color: #64665f; cursor: pointer; font: inherit; font-size: 12px; min-height: 36px; padding: 0 13px; white-space: nowrap; }
+.control-tabs button.active { background: #171815; color: #fff; }
+.control-page .data-table td { font-size: 12px; }
+.control-page .data-table th { font-size: 9px; }
+.control-page .status-pill { font-size: 10px; }
+.control-page .data-table th, .control-page .data-table td { padding-inline: 11px; }
+.control-page .data-table td:has(.row-actions) { background: #fff; inset-inline-end: 0; position: sticky; }
+.control-sub { color: #888a83; display: block; font-size: 10px; margin-top: 3px; }
+.control-toolbar { display: flex; justify-content: flex-end; padding: 12px 15px; }
+.control-settings { max-width: 520px; padding: 20px; }
+.control-limit { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; }
+.control-features { border: 1px solid #e7e8e2; border-radius: 9px; display: grid; gap: 4px 12px; grid-template-columns: 1fr 1fr; margin: 0 0 13px; padding: 10px 13px; }
+.control-features legend { color: #55574f; font-size: 11px; padding: 0 5px; }
+.product-form .control-features label { margin: 0; min-height: 28px; }
+.voice-usage { color: #55574f; font-size: 12px; margin: 0 0 10px; text-align: center; }
+@media (max-width: 680px) { .control-live { gap: 8px; } .control-live > span { padding: 12px; } }
+@media print { .user-messages { display: none !important; } }

@@ -1,10 +1,10 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse, supplierInput } from "@/lib/validation";
 
 export async function GET() {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Suppliers", "Purchases");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const suppliers = await prisma.supplier.findMany({
       where: { isActive: true },
@@ -18,8 +18,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Suppliers");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const input = supplierInput.parse(await request.json());
     const supplier = await prisma.supplier.create({ data: input });

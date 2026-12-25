@@ -1,5 +1,4 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse } from "@/lib/validation";
 import { Prisma } from "@prisma/client";
 import { createDueRecurringExpenses } from "@/lib/recurring-expenses";
@@ -37,6 +36,7 @@ type OrderWithItems = Prisma.OrderGetPayload<{
 export async function GET(request: Request) {
   const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { searchParams } = new URL(request.url);
     const todayFrom = parseDate(searchParams.get("todayFrom"));
@@ -52,7 +52,7 @@ export async function GET(request: Request) {
     } catch {
       return Response.json({ error: "Provide a valid time zone." }, { status: 400 });
     }
-    await createDueRecurringExpenses();
+    await createDueRecurringExpenses(prisma);
 
     const [todayOrders, todayRefunds, todayExpenses, products, rangeOrders, rangeRefunds, rangeExpenses, totalOrders, allTimeGross] = await Promise.all([
       prisma.order.findMany({ where: { status: { not: "VOIDED" }, createdAt: { gte: todayFrom, lte: todayTo } }, include: { items: { include: { product: { include: { category: true } } } } } }),

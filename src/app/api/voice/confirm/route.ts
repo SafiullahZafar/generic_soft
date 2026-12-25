@@ -10,7 +10,7 @@ function failure(error: unknown) {
 }
 
 export async function POST(request: Request) {
-  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"], "Voice");
   if (authorization.error) return authorization.error;
   const startedAt = Date.now();
   const action = "confirm";

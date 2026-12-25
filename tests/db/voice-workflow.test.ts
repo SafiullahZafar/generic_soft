@@ -415,7 +415,7 @@ describe("voice gateway contract and records", () => {
       .rejects.toMatchObject({ status: 422, message: expect.stringContaining('no product called "Xylophone"') });
     await expect(getDraft(fixture, responseFor("unknown", { confirm_text: "کیا کرنا ہے؟" })))
       .rejects.toMatchObject({ status: 422, spoken: "کیا کرنا ہے؟" });
-    expect(await getVoiceProductNames()).toContain("Zinger Burger");
+    expect(await getVoiceProductNames(fixture.userId)).toContain("Zinger Burger");
   });
 
   it("asks for review when quantity or unit was not spoken", async () => {
@@ -445,7 +445,7 @@ describe("voice gateway contract and records", () => {
     const bill = await getDraft(fixture, responseFor("add_bill", { amount: "500" }));
     await confirm(fixture, bill.draftId!, { reviewed: true, amount: "500" });
     expect((await prisma.order.findFirstOrThrow({ where: { voiceDraftId: bill.draftId } })).subtotal.toFixed(2)).toBe("500.00");
-    fixture.quickSaleId = (await prisma.product.findUniqueOrThrow({ where: { sku: "SYSTEM-QUICK-SALE" } })).id;
+    fixture.quickSaleId = (await prisma.product.findFirstOrThrow({ where: { shopId: "main", sku: "SYSTEM-QUICK-SALE" } })).id;
 
     const expense = await getDraft(fixture, responseFor("add_expense", { amount: "10", note: "tea", date: "yesterday" }));
     const yesterday = new Date();

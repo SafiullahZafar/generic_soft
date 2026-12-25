@@ -166,7 +166,7 @@ async function main() {
     assert.equal(order.paidAmount.toFixed(2), order.total.toFixed(2));
     const generalCategory = await prisma.expenseCategory.count({ where: { name: "General" } });
     assert.equal(generalCategory, 1);
-    const product = await prisma.product.findUniqueOrThrow({ where: { sku: "PHASE1-MIGRATION-ITEM" } });
+    const product = await prisma.product.findFirstOrThrow({ where: { sku: "PHASE1-MIGRATION-ITEM" } });
     assert.equal(product.trackStock, true);
 
     console.log("Phase 1 migration totals:");

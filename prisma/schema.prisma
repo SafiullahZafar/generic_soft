@@ -96,6 +96,24 @@ model User {
   name               String
   email              String            @unique
   passwordHash       String
+  shopId             String            @default("main") @db.VarChar(40)
+  isSuperAdmin       Boolean           @default(false)
+  isDemo             Boolean           @default(false)
+  /// Switched-off accounts keep their history but cannot sign in.
+  isActive           Boolean           @default(true)
+  /// Raised to end every open session, for example after a password change.
+  sessionVersion     Int               @default(0)
+  /// Comma-separated features this user may use; null means everything the role allows.
+  features           String?           @db.VarChar(500)
+  /// AI commands per hour. Null uses the default, -1 is unlimited, 0 is none.
+  voiceLimit         Int?
+  textLimit          Int?
+  lastSeenAt         DateTime?
+  /// Hashed network address, only used to stop endless new demos.
+  demoOrigin         String?           @db.Char(64)
+  usageSessions      UsageSession[]
+  receivedMessages   UserMessage[]     @relation("MessageReceiver")
+  sentMessages       UserMessage[]     @relation("MessageSender")
   role               UserRole          @default(CASHIER)
   orders             Order[]
   stockMovements     StockMovement[]
@@ -108,10 +126,14 @@ model User {
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 
+  @@index([shopId])
+  @@index([isDemo, createdAt])
+  @@index([demoOrigin, createdAt])
   @@map("users")
 }
 
 model Customer {
+  shopId         String            @default("main") @db.VarChar(40)
   id             String            @id @default(cuid())
   name           String
   phone          String?
@@ -128,6 +150,7 @@ model Customer {
 
   @@index([name, archived])
   @@index([phone, archived])
+  @@index([shopId])
   @@map("customers")
 }
 
@@ -144,18 +167,21 @@ model CustomerAlias {
 }
 
 model Category {
+  shopId    String    @default("main") @db.VarChar(40)
   id        Int       @id @default(autoincrement())
-  name      String    @unique
+  name      String
   products  Product[]
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
 
+  @@unique([shopId, name])
   @@map("categories")
 }
 
 model Product {
+  shopId         String          @default("main") @db.VarChar(40)
   id             Int             @id @default(autoincrement())
-  sku            String          @unique
+  sku            String
   name           String
   description    String?         @db.Text
   image          String?         @db.Text
@@ -176,6 +202,7 @@ model Product {
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
+  @@unique([shopId, sku])
   @@index([categoryId, isActive])
   @@index([name])
   @@map("products")
@@ -194,6 +221,7 @@ model ProductAlias {
 }
 
 model Order {
+  shopId        String             @default("main") @db.VarChar(40)
   id            String             @id @default(cuid())
   orderNumber   String             @unique
   userId        String?
@@ -219,6 +247,7 @@ model Order {
   @@index([createdAt])
   @@index([status, createdAt])
   @@index([refundedAt])
+  @@index([shopId, createdAt])
   @@map("orders")
 }
 
@@ -239,10 +268,11 @@ model OrderItem {
 }
 
 model Supplier {
+  shopId      String            @default("main") @db.VarChar(40)
   id          Int               @id @default(autoincrement())
   name        String
   phone       String?
-  email       String?           @unique
+  email       String?
   address     String?           @db.Text
   balanceOwed Decimal           @default(0) @db.Decimal(10, 2)
   isActive    Boolean           @default(true)
@@ -251,13 +281,15 @@ model Supplier {
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
 
+  @@unique([shopId, email])
   @@index([name, isActive])
   @@map("suppliers")
 }
 
 model Purchase {
+  shopId        String            @default("main") @db.VarChar(40)
   id            String            @id @default(cuid())
-  invoiceNumber String            @unique
+  invoiceNumber String
   supplierId    Int
   supplier      Supplier          @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   status        PurchaseStatus    @default(PENDING)
@@ -271,6 +303,7 @@ model Purchase {
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
 
+  @@unique([shopId, invoiceNumber])
   @@index([date, status])
   @@index([supplierId, status])
   @@map("purchases")
@@ -308,6 +341,7 @@ model SupplierPayment {
 }
 
 model StockMovement {
+  shopId       String            @default("main") @db.VarChar(40)
   id           String            @id @default(cuid())
   productId    Int
   product      Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
@@ -322,12 +356,14 @@ model StockMovement {
   createdAt    DateTime          @default(now())
 
   @@index([productId, createdAt])
+  @@index([shopId, createdAt])
   @@map("stock_movements")
 }
 
 model ExpenseCategory {
+  shopId            String                 @default("main") @db.VarChar(40)
   id                Int                    @id @default(autoincrement())
-  name              String                 @unique
+  name              String
   isSystem          Boolean                @default(false)
   aliases           ExpenseCategoryAlias[]
   expenses          Expense[]
@@ -335,6 +371,7 @@ model ExpenseCategory {
   createdAt         DateTime               @default(now())
   updatedAt         DateTime               @updatedAt
 
+  @@unique([shopId, name])
   @@map("expense_categories")
 }
 
@@ -351,6 +388,7 @@ model ExpenseCategoryAlias {
 }
 
 model CustomerPayment {
+  shopId       String                @default("main") @db.VarChar(40)
   id           String                @id @default(cuid())
   customerId   String
   customer     Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
@@ -367,10 +405,12 @@ model CustomerPayment {
   createdAt    DateTime              @default(now())
 
   @@index([customerId, createdAt])
+  @@index([shopId])
   @@map("customer_payments")
 }
 
 model LedgerEntry {
+  shopId       String           @default("main") @db.VarChar(40)
   id           String           @id @default(cuid())
   customerId   String
   customer     Customer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
@@ -388,10 +428,12 @@ model LedgerEntry {
 
   @@index([customerId, createdAt])
   @@index([orderId])
+  @@index([shopId])
   @@map("ledger_entries")
 }
 
 model Expense {
+  shopId             String               @default("main") @db.VarChar(40)
   id                 String               @id @default(cuid())
   date               DateTime             @default(now())
   source             String               @default("pos") @db.VarChar(16)
@@ -412,6 +454,7 @@ model Expense {
   voidedById         String?
 
   @@index([date, categoryId])
+  @@index([shopId, date])
   @@map("expenses")
 }
 
@@ -440,6 +483,8 @@ model VoiceRequestLog {
   id        Int      @id @default(autoincrement())
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// "voice" or "text"
+  kind      String   @default("text") @db.VarChar(8)
   createdAt DateTime @default(now())
 
   @@index([userId, createdAt])
@@ -447,6 +492,7 @@ model VoiceRequestLog {
 }
 
 model RecurringExpense {
+  shopId          String               @default("main") @db.VarChar(40)
   id              String               @id @default(cuid())
   categoryId      Int
   category        ExpenseCategory      @relation(fields: [categoryId], references: [id], onDelete: Restrict)
@@ -460,11 +506,13 @@ model RecurringExpense {
   createdAt       DateTime             @default(now())
   updatedAt       DateTime             @updatedAt
 
+  @@index([shopId])
   @@map("recurring_expenses")
 }
 
 model StoreSettings {
-  id           Int      @id @default(1)
+  id           Int      @id @default(autoincrement())
+  shopId       String   @unique @default("main") @db.VarChar(40)
   businessName String   @default("")
   address      String?  @db.Text
   phone        String?
@@ -474,4 +522,46 @@ model StoreSettings {
   updatedAt    DateTime @updatedAt
 
   @@map("settings")
+}
+
+/// Settings of the whole installation, controlled by the super admin. Always one row.
+model SystemSettings {
+  id             Int      @id @default(1)
+  demoEnabled    Boolean  @default(true)
+  demoVoiceLimit Int      @default(4)
+  demoTextLimit  Int      @default(4)
+  /// Number given to the newest demo user, so numbers are never used twice.
+  demoCounter    Int      @default(0)
+  updatedAt      DateTime @default(now()) @updatedAt
+
+  @@map("system_settings")
+}
+
+/// One visit: who used the system, on which device, from when until when.
+model UsageSession {
+  id         Int      @id @default(autoincrement())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device     String   @db.VarChar(80)
+  startedAt  DateTime @default(now())
+  lastSeenAt DateTime @default(now())
+
+  @@index([userId, lastSeenAt])
+  @@index([startedAt])
+  @@map("usage_sessions")
+}
+
+/// A message from the super admin, shown to one user as a notification.
+model UserMessage {
+  id        Int       @id @default(autoincrement())
+  userId    String
+  user      User      @relation("MessageReceiver", fields: [userId], references: [id], onDelete: Cascade)
+  sentById  String?
+  sentBy    User?     @relation("MessageSender", fields: [sentById], references: [id], onDelete: SetNull)
+  message   String    @db.VarChar(500)
+  createdAt DateTime  @default(now())
+  readAt    DateTime?
+
+  @@index([userId, readAt])
+  @@map("user_messages")
 }

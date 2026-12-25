@@ -1,18 +1,21 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse, expenseInput } from "@/lib/validation";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Expenses");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { id } = await context.params;
     const input = expenseInput.parse(await request.json());
     const existing = await prisma.expense.findUnique({ where: { id } });
     if (!existing) return Response.json({ error: "Expense not found." }, { status: 404 });
     if (existing.voidedAt) return Response.json({ error: "Voided expenses cannot be edited." }, { status: 409 });
+    if (!await prisma.expenseCategory.findUnique({ where: { id: input.categoryId } })) {
+      return Response.json({ error: "Expense category not found." }, { status: 400 });
+    }
     const expense = await prisma.expense.update({
       where: { id },
       data: {
@@ -32,8 +35,9 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(_request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Expenses");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { id } = await context.params;
     const expense = await prisma.expense.findUnique({ where: { id } });

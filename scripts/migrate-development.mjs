@@ -96,6 +96,16 @@ async function main() {
   const migration = runPrisma(["migrate", "deploy"]);
   if (migration.status !== 0) throw new Error(`Prisma migrate deploy failed with exit code ${migration.status}.`);
 
+  // Before the first query: afterwards this process holds the engine file open, and Windows refuses to replace it.
+  const generation = runPrisma(["generate"]);
+  const generationPassed = generation.status === 0;
+  if (generation.status !== 0) {
+    console.error(/EPERM/i.test(generation.output)
+      ? "WARNING: Prisma generate failed with EPERM. Stop all Node processes, then run `npm run db:generate` again."
+      : `WARNING: Prisma generate failed with exit code ${generation.status}.`);
+  }
+  console.log(`Prisma generate: ${generationPassed ? "PASS" : "FAIL"}`);
+
   const prisma = new PrismaClient();
   let after;
   try {
@@ -106,15 +116,6 @@ async function main() {
   printComparison(before, after);
   const totalsMatch = JSON.stringify(before) === JSON.stringify(after);
   console.log(`Migration data comparison: ${totalsMatch ? "PASS" : "FAIL"}`);
-
-  const generation = runPrisma(["generate"]);
-  const generationPassed = generation.status === 0;
-  if (generation.status !== 0) {
-    console.error(/EPERM/i.test(generation.output)
-      ? "WARNING: Prisma generate failed with EPERM. Stop all Node processes, then run `npm run db:generate` again."
-      : `WARNING: Prisma generate failed with exit code ${generation.status}.`);
-  }
-  console.log(`Prisma generate: ${generationPassed ? "PASS" : "FAIL"}`);
 
   const status = runPrisma(["migrate", "status"]);
   console.log(`Prisma migrate status: ${status.status === 0 ? "PASS" : "FAIL"}`);

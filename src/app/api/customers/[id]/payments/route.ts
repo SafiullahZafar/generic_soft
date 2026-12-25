@@ -1,13 +1,13 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { customerPaymentInput, errorResponse } from "@/lib/validation";
 import { createCustomerPayment, getCustomerBalance } from "@/server/services/customer-service";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function POST(request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"], "Customers");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { id } = await context.params;
     const input = customerPaymentInput.parse(await request.json());

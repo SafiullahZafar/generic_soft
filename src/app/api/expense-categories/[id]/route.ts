@@ -1,13 +1,13 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse, expenseCategoryInput } from "@/lib/validation";
 import { aliasRows } from "@/server/services/aliases";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Expenses", "Settings");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const id = Number((await context.params).id);
     if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "Invalid category id." }, { status: 400 });
@@ -27,8 +27,9 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(_request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Expenses", "Settings");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const id = Number((await context.params).id);
     if (!Number.isInteger(id) || id <= 0) return Response.json({ error: "Invalid category id." }, { status: 400 });

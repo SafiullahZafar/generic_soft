@@ -38,7 +38,7 @@ export async function createOrder(
   if (customer?.archived) throw new Error("Archived customers cannot be used for a sale.");
   if (input.paymentMethod === "CREDIT" && !customer) throw new Error("Choose a customer for a credit sale.");
 
-  const settings = await transaction.storeSettings.findUnique({ where: { id: 1 }, select: { taxRate: true } });
+  const settings = await transaction.storeSettings.findFirst({ select: { taxRate: true } });
   const totals = calculateOrderTotals(input.items.map((item) => ({
     unitPrice: options.lineOverrides?.get(item.productId)?.unitPrice ?? productMap.get(item.productId)!.price,
     quantity: item.quantity,

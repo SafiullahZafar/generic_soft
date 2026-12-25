@@ -1,11 +1,11 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse, stockAdjustmentInput } from "@/lib/validation";
 import { quantity, stockDelta } from "@/lib/decimal-math";
 
 export async function POST(request: Request) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Inventory");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const input = stockAdjustmentInput.parse(await request.json());
     const delta = stockDelta(input.quantity, input.direction);

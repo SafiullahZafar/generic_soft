@@ -1,11 +1,11 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse, purchaseInput } from "@/lib/validation";
 import { calculateLineTotals } from "@/lib/decimal-math";
 
 export async function GET(request: Request) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Purchases", "Suppliers");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { searchParams } = new URL(request.url);
     const supplierId = searchParams.get("supplierId");
@@ -28,8 +28,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Purchases");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const input = purchaseInput.parse(await request.json());
     const purchase = await prisma.$transaction(async (transaction) => {

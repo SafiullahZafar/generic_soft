@@ -1,5 +1,4 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse, supplierInput } from "@/lib/validation";
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -10,8 +9,9 @@ function parseId(value: string) {
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Suppliers");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const id = parseId((await context.params).id);
     if (!id) return Response.json({ error: "Invalid supplier id." }, { status: 400 });
@@ -24,8 +24,9 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(_request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Suppliers");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const id = parseId((await context.params).id);
     if (!id) return Response.json({ error: "Invalid supplier id." }, { status: 400 });

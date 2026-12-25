@@ -1,11 +1,11 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse, productInput } from "@/lib/validation";
 import { createProduct } from "@/server/services/product-service";
 
 export async function GET(request: Request) {
   const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   const { searchParams } = new URL(request.url);
   const search = searchParams.get("search")?.trim();
   const category = searchParams.get("category")?.trim();
@@ -23,8 +23,9 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Products");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const input = productInput.parse(await request.json());
     const product = await prisma.$transaction((transaction) => createProduct(transaction, input));

@@ -1,13 +1,14 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse, productInput } from "@/lib/validation";
 import { aliasRows } from "@/server/services/aliases";
+import { findOrCreateCategory } from "@/server/services/product-service";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Products");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { id } = await context.params;
     const productId = Number(id);
@@ -18,7 +19,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       if (!current) throw new Error("Product not found.");
       if (current.isSystem) throw new Error("System products cannot be edited.");
       if (current.unit !== input.unit) throw new Error("A product's base unit cannot be changed after creation.");
-      const category = await transaction.category.upsert({ where: { name: input.category }, create: { name: input.category }, update: {} });
+      const category = await findOrCreateCategory(transaction, input.category);
       return transaction.product.update({
         where: { id: productId },
         data: {
@@ -42,8 +43,9 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(_request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Products");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { id } = await context.params;
     const productId = Number(id);

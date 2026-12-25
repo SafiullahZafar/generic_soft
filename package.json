@@ -17,6 +17,7 @@
     "db:migrate": "prisma migrate dev",
     "db:migrate:deploy": "node scripts/migrate-development.mjs",
     "db:seed": "tsx prisma/seed.ts",
+    "db:seed:accounts": "tsx prisma/seed-accounts.ts",
     "voice:cleanup": "node scripts/purge-voice-drafts.mjs"
   },
   "dependencies": {

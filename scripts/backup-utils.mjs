@@ -30,6 +30,9 @@ export const backupModels = [
   ["expenses", "expense"],
   ["recurringExpenses", "recurringExpense"],
   ["settings", "storeSettings"],
+  ["systemSettings", "systemSettings"],
+  ["usageSessions", "usageSession"],
+  ["userMessages", "userMessage"],
 ];
 
 export const databaseTableNames = {
@@ -55,6 +58,9 @@ export const databaseTableNames = {
   expenses: "expenses",
   recurringExpenses: "recurring_expenses",
   settings: "settings",
+  systemSettings: "system_settings",
+  usageSessions: "usage_sessions",
+  userMessages: "user_messages",
 };
 
 const optionalPhase1Tables = new Set([
@@ -66,6 +72,9 @@ const optionalPhase1Tables = new Set([
   "expenseCategoryAliases",
   "voiceDrafts",
   "voiceRequestLogs",
+  "systemSettings",
+  "usageSessions",
+  "userMessages",
 ]);
 
 const decimalFields = {
@@ -86,7 +95,8 @@ const decimalFields = {
 };
 
 const booleanFields = {
-  users: [],
+  users: ["isActive", "isDemo", "isSuperAdmin"],
+  systemSettings: ["demoEnabled"],
   categories: [],
   products: ["isActive", "trackStock", "isSystem"],
   customers: ["archived"],
@@ -126,6 +136,9 @@ export const restoreOrder = [
   "purchaseItems",
   "expenseCategoryAliases",
   "expenses",
+  "systemSettings",
+  "usageSessions",
+  "userMessages",
 ];
 
 export function canonicalizeTables(tables) {

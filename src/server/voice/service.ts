@@ -1,6 +1,6 @@
 import "server-only";
 
-import { Prisma, type Prisma as PrismaTypes } from "@prisma/client";
+import { Prisma, type Prisma as PrismaTypes, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import {
   customerCreateInput,
@@ -14,14 +14,15 @@ import {
 import { decimal, money } from "@/lib/decimal-math";
 import { createCustomer, createCustomerPayment, getCustomerBalance } from "@/server/services/customer-service";
 import { createExpense } from "@/server/services/expense-service";
-import { createProduct } from "@/server/services/product-service";
+import { createProduct, findOrCreateCategory } from "@/server/services/product-service";
 import { createOrder, type OrderLineOverride } from "@/server/services/order-service";
 import { isValidBaseQuantity, normalizeQuantity, type InputUnit } from "@/server/services/quantity-units";
 import { normalizeText } from "@/server/services/normalize-text";
 import { normalizeInputUnit, resolveVoiceEntities } from "@/server/voice/resolve";
-import { voiceAmountLimit, voiceRateLimit, VoiceGatewayError } from "@/server/voice/gateway";
-import { prisma } from "@/lib/prisma";
-import type { AppRole } from "@/lib/auth";
+import { voiceAmountLimit, VoiceGatewayError } from "@/server/voice/gateway";
+import { allowedFeatures, type AppRole, type Feature } from "@/lib/access";
+import { prisma as allShops } from "@/lib/prisma";
+import { shopDb } from "@/lib/shop-db";
 
 type VoiceAction = z.infer<typeof voiceBrainResponseSchema>["result"]["action"];
 type CommandResult = z.infer<typeof voiceBrainResponseSchema>["result"];
@@ -80,8 +81,8 @@ export class VoiceServiceError extends Error {
 
 /** The request was heard but cannot be acted on. `spoken` is the Urdu wording of the same problem. */
 export class VoiceUnclearError extends VoiceServiceError {
-  constructor(message: string, readonly spoken: string, readonly transcript?: string) {
-    super(message, 422);
+  constructor(message: string, readonly spoken: string, readonly transcript?: string, status = 422) {
+    super(message, status);
     this.name = "VoiceUnclearError";
   }
 }
@@ -106,22 +107,29 @@ function configuredAmountLimit() {
   }
 }
 
-function configuredRateLimit(name: "VOICE_MAX_PER_MINUTE" | "VOICE_MAX_PER_HOUR", fallback: number) {
-  try {
-    return voiceRateLimit(name, fallback);
-  } catch (error) {
-    if (error instanceof VoiceGatewayError) throw new VoiceServiceError(error.message, error.status);
-    throw error;
-  }
+/** The part of the software each action belongs to, so voice cannot do what a user may not do by hand. */
+const actionFeature: Partial<Record<VoiceAction, Feature>> = {
+  add_bill: "Sales", add_credit: "Sales", print_bill: "Orders",
+  receive_payment: "Customers", add_customer: "Customers", check_balance: "Customers",
+  add_product: "Products", update_price: "Products", check_stock: "Products",
+  add_stock: "Inventory", remove_stock: "Inventory", add_expense: "Expenses",
+};
+const CASHIER_ACTIONS: VoiceAction[] = [
+  "add_bill", "add_credit", "receive_payment", "check_balance", "check_stock", "daily_summary", "print_bill",
+];
+
+/** The user's own shop, and which parts of the software they may use. */
+async function voiceUser(userId: string) {
+  const user = await allShops.user.findUniqueOrThrow({
+    where: { id: userId },
+    select: { shopId: true, role: true, isSuperAdmin: true, isDemo: true, features: true },
+  });
+  return { prisma: shopDb(user.shopId), features: allowedFeatures(user) };
 }
 
-function actionAllowed(role: AppRole, action: VoiceAction) {
-  if (role !== "CASHIER") return true;
-  return ["add_bill", "add_credit", "receive_payment", "check_balance", "check_stock", "daily_summary", "print_bill"].includes(action);
-}
-
-function assertActionAllowed(role: AppRole, action: VoiceAction) {
-  if (!actionAllowed(role, action)) {
+function assertActionAllowed(role: AppRole, features: Feature[], action: VoiceAction) {
+  const feature = actionFeature[action];
+  if ((role === "CASHIER" && !CASHIER_ACTIONS.includes(action)) || (feature && !features.includes(feature))) {
     throw new VoiceServiceError("Your role cannot use voice for this action.", 403);
   }
 }
@@ -147,21 +155,19 @@ function balanceLabel(balance: Prisma.Decimal) {
   return balance.isPositive() ? "Due" : "Advance";
 }
 
-async function ensureQuickSaleProduct() {
-  const existing = await prisma.product.findUnique({ where: { sku: "SYSTEM-QUICK-SALE" }, select: { id: true } });
-  if (existing) return;
-  const category = await prisma.category.upsert({ where: { name: "General" }, create: { name: "General" }, update: {} });
-  await prisma.product.upsert({
-    where: { sku: "SYSTEM-QUICK-SALE" },
-    create: {
-      sku: "SYSTEM-QUICK-SALE", name: "Quick sale", price: "0.01", costPrice: "0", stock: "0", reorderLevel: "0",
+async function ensureQuickSaleProduct(prisma: PrismaClient) {
+  const sku = "SYSTEM-QUICK-SALE";
+  if (await prisma.product.findFirst({ where: { sku }, select: { id: true } })) return;
+  const category = await findOrCreateCategory(prisma, "General");
+  await prisma.product.create({
+    data: {
+      sku, name: "Quick sale", price: "0.01", costPrice: "0", stock: "0", reorderLevel: "0",
       trackStock: false, isSystem: true, categoryId: category.id,
     },
-    update: {},
   });
 }
 
-async function buildProductFields(result: CommandResult) {
+async function buildProductFields(prisma: PrismaClient, result: CommandResult) {
   const item = result.items[0];
   const spokenUnit = item?.unit ? normalizeInputUnit(item.unit) : "PIECE";
   const unit = spokenUnit === "KG" || spokenUnit === "LITER" ? spokenUnit : "PIECE";
@@ -219,7 +225,8 @@ function plainNumber(value: Prisma.Decimal) {
 }
 
 /** Active product names, sent with each command so misspelled or Urdu names map to real products. */
-export async function getVoiceProductNames() {
+export async function getVoiceProductNames(userId: string) {
+  const { prisma } = await voiceUser(userId);
   const products = await prisma.product.findMany({
     where: { isActive: true, isSystem: false },
     orderBy: { updatedAt: "desc" },
@@ -227,39 +234,6 @@ export async function getVoiceProductNames() {
     select: { name: true },
   });
   return products.map((product) => product.name);
-}
-
-// One command counts once against the limits but may hold up to this many steps, each with a draft.
-const MAX_STEPS_PER_COMMAND = 10;
-
-/** Limits the follow-up steps of a command, which never reach the AI service. */
-export async function enforceVoiceStepLimit(userId: string) {
-  const minuteAgo = new Date(Date.now() - 60_000);
-  const drafts = await prisma.voiceDraft.count({ where: { userId, createdAt: { gte: minuteAgo } } });
-  if (drafts >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 15) * MAX_STEPS_PER_COMMAND) {
-    throw new VoiceServiceError("Too many voice requests. Please wait a moment and try again.", 429);
-  }
-}
-
-export async function enforceVoiceRateLimit(userId: string) {
-  const now = new Date();
-  const minuteAgo = new Date(now.getTime() - 60_000);
-  const hourAgo = new Date(now.getTime() - 3_600_000);
-  await prisma.$transaction(async (transaction) => {
-    const [requestMinute, requestHour, draftMinute, draftHour] = await Promise.all([
-      transaction.voiceRequestLog.count({ where: { userId, createdAt: { gte: minuteAgo } } }),
-      transaction.voiceRequestLog.count({ where: { userId, createdAt: { gte: hourAgo } } }),
-      transaction.voiceDraft.count({ where: { userId, createdAt: { gte: minuteAgo } } }),
-      transaction.voiceDraft.count({ where: { userId, createdAt: { gte: hourAgo } } }),
-    ]);
-    if (requestMinute >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 15) ||
-        requestHour >= configuredRateLimit("VOICE_MAX_PER_HOUR", 120) ||
-        draftMinute >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 15) * MAX_STEPS_PER_COMMAND ||
-        draftHour >= configuredRateLimit("VOICE_MAX_PER_HOUR", 120) * MAX_STEPS_PER_COMMAND) {
-      throw new VoiceServiceError("Too many voice requests. Please wait a moment and try again.", 429);
-    }
-    await transaction.voiceRequestLog.create({ data: { userId } });
-  }, { isolationLevel: "Serializable" });
 }
 
 function readOnlyResponse(
@@ -288,7 +262,8 @@ export async function createVoiceCommand(
 ) {
   const response = voiceBrainResponseSchema.parse(rawResponse);
   const result = { ...response.result, date: resolveSpokenDay(response.result.date) };
-  assertActionAllowed(role, result.action);
+  const { prisma, features } = await voiceUser(userId);
+  assertActionAllowed(role, features, result.action);
   if (result.action === "unknown") {
     const heard = response.transcript?.trim();
     throw new VoiceUnclearError(
@@ -308,7 +283,7 @@ export async function createVoiceCommand(
     checkAmount(item.price, "Item price");
   }
 
-  if (result.action === "add_bill" || result.action === "add_credit") await ensureQuickSaleProduct();
+  if (result.action === "add_bill" || result.action === "add_credit") await ensureQuickSaleProduct(prisma);
   const resolution = await resolveVoiceEntities(prisma, result);
   if (CATALOG_ACTIONS.includes(result.action) || result.action === "check_stock") {
     if (!result.items.length && result.action !== "check_stock") {
@@ -394,7 +369,7 @@ export async function createVoiceCommand(
     };
   }
 
-  const product = result.action === "add_product" ? await buildProductFields(result) : null;
+  const product = result.action === "add_product" ? await buildProductFields(prisma, result) : null;
   const needsReview = buildNeedsReview(result, resolution) || Boolean(product?.needsReview);
   const payload = storedPayloadSchema.parse({ result, resolution, needsReview });
   const draft = await prisma.voiceDraft.create({
@@ -800,6 +775,7 @@ export async function confirmVoiceDraft(
   input: z.infer<typeof voiceConfirmInputSchema>,
 ) {
   const now = new Date();
+  const { prisma, features } = await voiceUser(userId);
   const existing = await prisma.voiceDraft.findFirst({ where: { id: input.draftId, userId } });
   if (!existing) throw new VoiceServiceError("Voice draft not found.", 404);
   if (existing.status === "CONFIRMED") {
@@ -814,7 +790,7 @@ export async function confirmVoiceDraft(
     throw new VoiceServiceError("This voice draft expired. Please record or type the request again.", 410);
   }
   const payload = readStoredPayload(existing.payload);
-  assertActionAllowed(role, existing.action as VoiceAction);
+  assertActionAllowed(role, features, existing.action as VoiceAction);
   if (payload.needsReview && !input.choices?.reviewed) {
     throw new VoiceServiceError("Review and complete the highlighted fields before saving.", 422);
   }
@@ -861,6 +837,7 @@ export async function confirmVoiceDraft(
 
 export async function cancelVoiceDraft(userId: string, draftId: string) {
   const now = new Date();
+  const { prisma } = await voiceUser(userId);
   const result = await prisma.voiceDraft.updateMany({
     where: { id: draftId, userId, status: "PENDING", expiresAt: { gt: now } },
     data: { status: "CANCELLED" },
@@ -872,7 +849,8 @@ export async function cancelVoiceDraft(userId: string, draftId: string) {
   }
 }
 
-export async function getBalanceForVoiceChoice(customerId: string) {
+export async function getBalanceForVoiceChoice(userId: string, customerId: string) {
+  const { prisma } = await voiceUser(userId);
   const customer = await prisma.customer.findFirst({
     where: { id: customerId, archived: false },
     select: { id: true, name: true },
@@ -888,6 +866,7 @@ export async function getBalanceForVoiceChoice(customerId: string) {
 }
 
 export async function undoVoiceDraft(userId: string, draftId: string) {
+  const { prisma } = await voiceUser(userId);
   const draft = await prisma.voiceDraft.findFirst({ where: { id: draftId, userId } });
   if (!draft) throw new VoiceServiceError("Voice draft not found.", 404);
   if (draft.status !== "CONFIRMED" || !draft.confirmedAt) {

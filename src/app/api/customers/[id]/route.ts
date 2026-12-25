@@ -1,13 +1,13 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { customerArchiveInput, customerUpdateInput, errorResponse } from "@/lib/validation";
 import { getCustomerBalance, setCustomerArchived, updateCustomer } from "@/server/services/customer-service";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function GET(_request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"], "Customers");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { id } = await context.params;
     const customer = await prisma.customer.findUnique({
@@ -35,8 +35,9 @@ export async function GET(_request: Request, context: RouteContext) {
 }
 
 export async function PATCH(request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Customers");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { id } = await context.params;
     const body: unknown = await request.json();
@@ -59,8 +60,9 @@ export async function PATCH(request: Request, context: RouteContext) {
 }
 
 export async function DELETE(_request: Request, context: RouteContext) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Customers");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { id } = await context.params;
     const customer = await prisma.$transaction(

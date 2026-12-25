@@ -1,5 +1,4 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse } from "@/lib/validation";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
@@ -27,8 +26,9 @@ function dateKey(date: Date, timeZone: string) {
 }
 
 export async function GET(request: Request) {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Reports");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const { searchParams } = new URL(request.url);
     const range = dateRangeInput.parse({

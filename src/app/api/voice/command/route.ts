@@ -1,7 +1,8 @@
 import { requireRole } from "@/lib/auth";
 import { voiceCommandTextSchema, voiceBrainResponseSchema, voiceLanguageSchema } from "@/lib/validation";
-import { understandAudio, understandText, voiceAudioByteLimit } from "@/server/voice/gateway";
-import { createVoiceCommand, enforceVoiceRateLimit, getVoiceProductNames, VoiceServiceError } from "@/server/voice/service";
+import { understandAudio, understandText, voiceAudioByteLimit, VoiceGatewayError } from "@/server/voice/gateway";
+import { countCommand, giveBackCommand } from "@/server/voice/limits";
+import { createVoiceCommand, getVoiceProductNames, VoiceServiceError } from "@/server/voice/service";
 import { voiceErrorResponse } from "@/server/voice/error-response";
 
 const allowedAudioTypes = new Map([
@@ -18,14 +19,15 @@ const allowedAudioTypes = new Map([
 ]);
 
 export async function POST(request: Request) {
-  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER", "CASHIER"], "Voice");
   if (authorization.error) return authorization.error;
 
+  const { userId } = authorization.session;
   const startedAt = Date.now();
+  let counted: { id: number } | null = null;
   let action = "unknown";
   let status = 500;
   try {
-    await enforceVoiceRateLimit(authorization.session.userId);
     const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
     let response: unknown;
 
@@ -37,7 +39,8 @@ export async function POST(request: Request) {
         throw new VoiceServiceError("Enter a request before sending it.", 400);
       }
       const { text, replyLanguage } = voiceCommandTextSchema.parse(body);
-      response = await understandText(text, await getVoiceProductNames(), replyLanguage);
+      counted = await countCommand(userId, "text");
+      response = await understandText(text, await getVoiceProductNames(userId), replyLanguage);
     } else if (contentType.includes("multipart/form-data")) {
       const contentLength = Number(request.headers.get("content-length"));
       const maximumBytes = voiceAudioByteLimit();
@@ -62,9 +65,10 @@ export async function POST(request: Request) {
       const safeFile = new File([audio], `recording.${allowedAudioTypes.get(audioType)}`, {
         type: audioType,
       });
+      counted = await countCommand(userId, "voice");
       response = await understandAudio(
         safeFile,
-        await getVoiceProductNames(),
+        await getVoiceProductNames(userId),
         voiceLanguageSchema.parse(form.get("replyLanguage")),
       );
     } else {
@@ -82,6 +86,7 @@ export async function POST(request: Request) {
     // Later steps may depend on earlier ones, so the browser asks for them one at a time.
     return Response.json({ ...result, nextSteps: parsed.more });
   } catch (error) {
+    if (counted && error instanceof VoiceGatewayError && error.status >= 500) await giveBackCommand(counted.id);
     const response = voiceErrorResponse(error);
     status = response.status;
     return response;

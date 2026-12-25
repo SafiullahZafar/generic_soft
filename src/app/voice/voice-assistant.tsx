@@ -55,6 +55,7 @@ type VoiceReply = {
   readOnly?: boolean;
   nextSteps?: unknown[];
 };
+type Usage = Record<"voice" | "text", { limit: number | null; left: number | null; nextAt: string | null }>;
 type EditableItem = { productId: string; quantity: string; unit: string; unitPrice: string };
 
 const translations = {
@@ -90,6 +91,10 @@ const translations = {
     emptyStock: "No stock-tracked products yet.",
     autoIntro: "Say or type it, for example “add 10 chips in stock”. Clear commands are saved at once and can be undone for 2 minutes. If something is unclear, you will be asked first.",
     working: "Working…",
+    leftThisHour: "Left this hour –",
+    voiceCommands: "voice",
+    textCommands: "typed",
+    nextAt: "next at",
     done: "Done",
     stepsLeft: "Steps left after this one",
     stepsSkipped: "The remaining steps were not done.",
@@ -147,6 +152,10 @@ const translations = {
     emptyStock: "ابھی کوئی اسٹاک والی پروڈکٹ نہیں۔",
     autoIntro: "بولیں یا لکھیں، مثلاً ”چپس کا اسٹاک دس بڑھا دو“۔ واضح حکم فوراً محفوظ ہو جاتا ہے اور دو منٹ تک واپس ہو سکتا ہے۔ کچھ واضح نہ ہو تو پہلے پوچھا جائے گا۔",
     working: "کام ہو رہا ہے…",
+    leftThisHour: "اس گھنٹے میں باقی –",
+    voiceCommands: "آواز",
+    textCommands: "لکھے ہوئے",
+    nextAt: "اگلا",
     done: "ہو گیا",
     stepsLeft: "اس کے بعد باقی کام",
     stepsSkipped: "باقی کام نہیں کیے گئے۔",
@@ -243,6 +252,7 @@ export default function VoiceAssistant({
   onPrintOrder: (order: ApiOrder, message: string) => void;
 }) {
   const [enabled, setEnabled] = useState(false);
+  const [usage, setUsage] = useState<Usage | null>(null);
   const [open, setOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
@@ -280,12 +290,25 @@ export default function VoiceAssistant({
   const direction = language === "ur" ? "rtl" : "ltr";
 
   useEffect(() => {
+    if (busy) return;
     let active = true;
-    requestJson<{ enabled: boolean }>("/api/voice/status")
-      .then((result) => { if (active) setEnabled(result.enabled); })
+    requestJson<{ enabled: boolean; usage: Usage }>("/api/voice/status")
+      .then((result) => { if (active) { setEnabled(result.enabled); setUsage(result.usage); } })
       .catch(() => { if (active) setEnabled(false); });
     return () => { active = false; };
-  }, []);
+    // Asked again after each command and on opening, so the number left is right.
+  }, [busy, open]);
+
+  function describeUsage() {
+    const parts = (["voice", "text"] as const).flatMap((kind) => {
+      const entry = usage?.[kind];
+      if (!entry || entry.limit === null) return [];
+      const time = entry.nextAt ? new Date(entry.nextAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+      const name = kind === "voice" ? strings.voiceCommands : strings.textCommands;
+      return `${name}: ${entry.left}/${entry.limit}${time ? ` (${strings.nextAt} ${time})` : ""}`;
+    });
+    return parts.length ? `${strings.leftThisHour} ${parts.join(" · ")}` : "";
+  }
 
   useEffect(() => {
     if (!undoDraftIds.length) return;
@@ -864,6 +887,7 @@ export default function VoiceAssistant({
             {recording ? <MicOff size={28} /> : <Mic size={30} />}
           </button>
           {recording && <div className="voice-recording-status" role="status"><span />{strings.recording} · 00:{String(seconds).padStart(2, "0")}<small>{strings.tapStop}</small></div>}
+          {describeUsage() && <p className="voice-usage">{describeUsage()}</p>}
           {busy && <p className="voice-loading" role="status">{strings.working}</p>}
           <div className="voice-settings-row">
             <label>{strings.language}<select value={language} onChange={(event) => onLanguageChange(event.target.value as VoiceLanguage)}><option value="en">English</option><option value="ur">اردو</option></select></label>

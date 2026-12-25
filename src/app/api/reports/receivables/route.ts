@@ -1,11 +1,11 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse } from "@/lib/validation";
 import { Prisma } from "@prisma/client";
 
 export async function GET() {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Reports");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const balances = await prisma.ledgerEntry.groupBy({
       by: ["customerId"],

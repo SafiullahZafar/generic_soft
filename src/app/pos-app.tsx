@@ -23,6 +23,7 @@ import {
   Printer,
   Search,
   Settings,
+  ShieldCheck,
   ShoppingBag,
   ShoppingCart,
   SlidersHorizontal,
@@ -52,6 +53,9 @@ import { usePathname, useRouter } from "next/navigation";
 import type { Prisma } from "@prisma/client";
 import { calculateOrderTotals, decimal, money as roundMoney } from "@/lib/decimal-math";
 import CustomerWorkspace from "./customers/customer-workspace";
+import type { AppRole, Feature } from "@/lib/access";
+import ControlPanel from "./control/control-panel";
+import Presence from "./presence";
 import VoiceAliasSettings from "./voice/voice-settings";
 import VoiceAssistant, { type VoiceLanguage } from "./voice/voice-assistant";
 
@@ -108,7 +112,7 @@ type ApiProduct = {
 };
 type ProductCategory = { id: number; name: string; productCount: number };
 type ApiCategory = { id: number; name: string; _count: { products: number } };
-type ManagedUser = { id: string; name: string; email: string; role: AppRole; createdAt: string };
+
 type DashboardData = {
   today: { sales: string; expenses: string; costOfGoods: string; totalOrders: number; products: number; lowStock: number };
   series: { date: string; sales: string; expenses: string }[];
@@ -212,8 +216,8 @@ type StockMovement = { id: string; productId: number; productName: string; type:
 type ExpenseCategory = { id: number; name: string; isSystem: boolean };
 type Expense = { id: string; date: string; categoryId: number; categoryName: string; amount: number; paymentMethod: string; description: string; receiptUrl: string | null; recurring: boolean };
 type StoreSettings = { businessName: string; address: string | null; phone: string | null; currency: string; taxRate: number; logoUrl: string | null };
-type AppRole = "ADMIN" | "MANAGER" | "CASHIER";
-export type Page = "Dashboard" | "Sales" | "Products" | "Customers" | "Orders" | "Inventory" | "Purchases" | "Suppliers" | "Expenses" | "Reports" | "Settings" | "Categories" | "Users";
+type SignedInUser = { name: string; role: AppRole; isDemo: boolean; isSuperAdmin: boolean; features: Feature[] };
+export type Page = "Dashboard" | "Sales" | "Products" | "Customers" | "Orders" | "Inventory" | "Purchases" | "Suppliers" | "Expenses" | "Reports" | "Settings" | "Categories" | "Control";
 
 const pageRoutes: Record<Page, string> = {
   Dashboard: "/dashboard",
@@ -228,7 +232,7 @@ const pageRoutes: Record<Page, string> = {
   Expenses: "/expenses",
   Reports: "/reports",
   Settings: "/settings",
-  Users: "/users",
+  Control: "/control",
 };
 
 const pageForRoute = Object.fromEntries(
@@ -258,7 +262,7 @@ function getDefaultSpeakReplies() { return false; }
 function getDefaultAutoSave() { return true; }
 
 const rolePages: Record<AppRole, Page[]> = {
-  ADMIN: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Categories", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports", "Settings", "Users"],
+  ADMIN: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Categories", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports", "Settings"],
   MANAGER: ["Dashboard", "Sales", "Orders", "Products", "Customers", "Inventory", "Purchases", "Suppliers", "Expenses", "Reports"],
   CASHIER: ["Dashboard", "Sales", "Products", "Customers", "Orders"],
 };
@@ -476,7 +480,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [productCategories, setProductCategories] = useState<ProductCategory[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [ordersTotalCount, setOrdersTotalCount] = useState(0);
-  const [users, setUsers] = useState<ManagedUser[]>([]);
   const [inventoryMovements, setInventoryMovements] = useState(initialMovements);
   const [suppliers, setSuppliers] = useState(initialSuppliers);
   const [purchases, setPurchases] = useState(initialPurchases);
@@ -491,6 +494,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     logoUrl: null,
   });
   const [databaseRole, setDatabaseRole] = useState<AppRole | null>(null);
+  const [account, setAccount] = useState<SignedInUser | null>(null);
+  const [demoAvailable, setDemoAvailable] = useState(false);
   const [profileName, setProfileName] = useState("");
   const voiceLanguage = useSyncExternalStore(subscribeVoicePreferences, getVoiceLanguagePreference, getDefaultVoiceLanguage);
   const speakVoiceReplies = useSyncExternalStore(subscribeVoicePreferences, getSpeakRepliesPreference, getDefaultSpeakReplies);
@@ -547,7 +552,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [payment, setPayment] = useState<"Card" | "Cash" | "Credit">("Card");
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [creditPaidAmount, setCreditPaidAmount] = useState("0.00");
-  const [dialog, setDialog] = useState<"product" | "checkout" | "receipt" | "order" | "refund" | "delete-product" | "delete-order" | "adjustment" | "supplier" | "purchase" | "purchase-detail" | "purchase-return" | "expense" | "supplier-payment" | "expense-category" | "confirm-purchase-delete" | "confirm-purchase-cancel" | "confirm-supplier-delete" | "confirm-expense-delete" | "confirm-expense-category-delete" | "category" | "user" | "confirm-category-delete" | "confirm-user-delete" | null>(null);
+  const [dialog, setDialog] = useState<"product" | "checkout" | "receipt" | "order" | "refund" | "delete-product" | "delete-order" | "adjustment" | "supplier" | "purchase" | "purchase-detail" | "purchase-return" | "expense" | "supplier-payment" | "expense-category" | "confirm-purchase-delete" | "confirm-purchase-cancel" | "confirm-supplier-delete" | "confirm-expense-delete" | "confirm-expense-category-delete" | "category" | "confirm-category-delete" | null>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [notice, setNotice] = useState("");
@@ -600,18 +605,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [categoryName, setCategoryName] = useState("");
   const [categorySearch, setCategorySearch] = useState("");
   const [categoryDeleteTarget, setCategoryDeleteTarget] = useState<ProductCategory | null>(null);
-  const [editingUser, setEditingUser] = useState<ManagedUser | null>(null);
-  const [userName, setUserName] = useState("");
-  const [userEmail, setUserEmail] = useState("");
-  const [userPassword, setUserPassword] = useState("");
-  const [userRole, setUserRole] = useState<AppRole>("CASHIER");
-  const [userDeleteTarget, setUserDeleteTarget] = useState<ManagedUser | null>(null);
-  const [userRoleFilter, setUserRoleFilter] = useState("ALL");
-  const [userSearch, setUserSearch] = useState("");
-  const [userPage, setUserPage] = useState(1);
-  const [usersTotalCount, setUsersTotalCount] = useState(0);
-  const [usersLoading, setUsersLoading] = useState(false);
-  const [usersError, setUsersError] = useState("");
   const [pageNumber, setPageNumber] = useState(1);
   const [ordersPage, setOrdersPage] = useState(1);
   const [productsPage, setProductsPage] = useState(1);
@@ -708,10 +701,15 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const categoryPageCount = Math.max(1, Math.ceil(categoryRows.length / 10));
   const categoryCurrentPage = Math.min(pageNumber, categoryPageCount);
   const visibleCategoryRows = categoryRows.slice((categoryCurrentPage - 1) * 10, categoryCurrentPage * 10);
-  const usersPageCount = Math.max(1, Math.ceil(usersTotalCount / 10));
+
   const displayName = profileName.split(" ")[0] || profileName;
   const profileInitials = profileName.split(/\s+/).map((part) => part[0] ?? "").join("").slice(0, 2).toUpperCase();
-  const profileRoleLabel = databaseRole ? `${databaseRole[0]}${databaseRole.slice(1).toLowerCase()}` : "Store manager";
+  const canOpen = useCallback((target: Page) => {
+    if (!account) return true;
+    if (target === "Control") return account.isSuperAdmin;
+    return rolePages[account.role].includes(target) && (target === "Dashboard" || account.features.includes(target));
+  }, [account]);
+  const profileRoleLabel = account?.isSuperAdmin ? "Super admin" : account?.isDemo ? "Demo" : databaseRole ? `${databaseRole[0]}${databaseRole.slice(1).toLowerCase()}` : "Store manager";
   useEffect(() => {
     const timer = window.setTimeout(() => {
       const now = new Date();
@@ -747,10 +745,17 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       return;
     }
     const routePage = pageForRoute[pathname];
-    if (!routePage || (databaseRole && !rolePages[databaseRole].includes(routePage))) {
+    if (!routePage || !canOpen(routePage)) {
       router.replace(pageRoutes.Dashboard);
     }
-  }, [authLoading, workspaceLoading, databaseConnected, databaseRole, pathname, router]);
+  }, [authLoading, workspaceLoading, databaseConnected, canOpen, pathname, router]);
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ enabled: boolean }>("/api/auth/demo")
+      .then(({ enabled }) => { if (active) setDemoAvailable(enabled); })
+      .catch(() => { if (active) setDemoAvailable(false); });
+    return () => { active = false; };
+  }, []);
   const addNotice = (message: string) => {
     setNotice(message);
     window.setTimeout(() => setNotice(""), 3200);
@@ -764,11 +769,13 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     window.setTimeout(() => window.print(), 400);
   };
 
-  const loadWorkspace = useCallback(async (user: { role: AppRole; name: string }) => {
+  const loadWorkspace = useCallback(async (user: SignedInUser) => {
+    const allowed = (feature: Feature) => user.role !== "CASHIER" && user.features.includes(feature);
     setWorkspaceLoading(true);
     setWorkspaceError("");
     setProfileName(user.name);
     setDatabaseRole(user.role);
+    setAccount(user);
     try {
       const baseRequests = [
         apiRequest<{ products: ApiProduct[] }>("/api/products"),
@@ -791,34 +798,20 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       setSettingsDraft(savedSettings);
       setLoginLogoAvailable(Boolean(savedSettings.logoUrl));
 
-      if (user.role !== "CASHIER") {
+      {
         const [inventoryBody, supplierBody, purchaseBody, expenseBody, expenseCategoryBody] = await Promise.all([
-          apiRequest<{ products: ApiProduct[]; movements: ApiMovement[] }>("/api/inventory"),
-          apiRequest<{ suppliers: ApiSupplier[] }>("/api/suppliers"),
-          apiRequest<{ purchases: ApiPurchase[] }>("/api/purchases"),
-          apiRequest<{ expenses: ApiExpense[] }>("/api/expenses"),
-          apiRequest<{ categories: ExpenseCategory[] }>("/api/expense-categories"),
+          allowed("Inventory") ? apiRequest<{ products: ApiProduct[]; movements: ApiMovement[] }>("/api/inventory") : null,
+          allowed("Suppliers") || allowed("Purchases") ? apiRequest<{ suppliers: ApiSupplier[] }>("/api/suppliers") : null,
+          allowed("Suppliers") || allowed("Purchases") ? apiRequest<{ purchases: ApiPurchase[] }>("/api/purchases") : null,
+          allowed("Expenses") ? apiRequest<{ expenses: ApiExpense[] }>("/api/expenses") : null,
+          allowed("Expenses") ? apiRequest<{ categories: ExpenseCategory[] }>("/api/expense-categories") : null,
         ]);
-        setProducts(inventoryBody.products.map(fromApiProduct));
-        setInventoryMovements(inventoryBody.movements.map(fromApiMovement));
-        setSuppliers(supplierBody.suppliers.map(fromApiSupplier));
-        setPurchases(purchaseBody.purchases.map(fromApiPurchase));
-        setExpenses(expenseBody.expenses.map(fromApiExpense));
-        setExpenseCategories(expenseCategoryBody.categories);
-      } else {
-        setInventoryMovements([]);
-        setSuppliers([]);
-        setPurchases([]);
-        setExpenses([]);
-        setExpenseCategories([]);
-      }
-      if (user.role === "ADMIN") {
-        const userBody = await apiRequest<{ users: ManagedUser[]; totalCount: number }>("/api/users?limit=10&page=1");
-        setUsers(userBody.users);
-        setUsersTotalCount(userBody.totalCount);
-      } else {
-        setUsers([]);
-        setUsersTotalCount(0);
+        if (inventoryBody) setProducts(inventoryBody.products.map(fromApiProduct));
+        setInventoryMovements(inventoryBody?.movements.map(fromApiMovement) ?? []);
+        setSuppliers(supplierBody?.suppliers.map(fromApiSupplier) ?? []);
+        setPurchases(purchaseBody?.purchases.map(fromApiPurchase) ?? []);
+        setExpenses(expenseBody?.expenses.map(fromApiExpense) ?? []);
+        setExpenseCategories(expenseCategoryBody?.categories ?? []);
       }
       setDatabaseConnected(true);
     } catch (error) {
@@ -842,27 +835,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     return () => { active = false; };
   }, [databaseConnected, page]);
 
-  const loadUsersPage = useCallback(async () => {
-    if (!databaseConnected || databaseRole !== "ADMIN") return;
-    setUsersLoading(true);
-    setUsersError("");
-    const query = new URLSearchParams({
-      page: String(userPage),
-      limit: "10",
-      search: userSearch.trim(),
-      role: userRoleFilter === "ALL" ? "" : userRoleFilter,
-    });
-    try {
-      const result = await apiRequest<{ users: ManagedUser[]; totalCount: number }>(`/api/users?${query}`);
-      setUsers(result.users);
-      setUsersTotalCount(result.totalCount);
-    } catch (error) {
-      setUsersError(error instanceof Error ? error.message : "Unable to load users.");
-    } finally {
-      setUsersLoading(false);
-    }
-  }, [databaseConnected, databaseRole, userPage, userSearch, userRoleFilter]);
-
   const loadOrdersPage = useCallback(async () => {
     if (!databaseConnected) return;
     try {
@@ -881,11 +853,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     }
   }, [databaseConnected, ordersPage, tableSearch, orderStatusFilter]);
 
-  useEffect(() => {
-    if (page !== "Users") return;
-    const timer = window.setTimeout(() => void loadUsersPage(), 0);
-    return () => window.clearTimeout(timer);
-  }, [page, loadUsersPage]);
   useEffect(() => {
     if (page !== "Orders") return;
     const timer = window.setTimeout(() => void loadOrdersPage(), 0);
@@ -926,7 +893,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
 
   useEffect(() => {
     let active = true;
-    void apiRequest<{ user: { id: string; name: string; role: AppRole } | null }>("/api/auth/session")
+    void apiRequest<{ user: SignedInUser | null }>("/api/auth/session")
       .then(({ user }) => {
         if (!active) return;
         if (user) void loadWorkspace(user);
@@ -951,7 +918,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   }, [databaseConnected, chartPeriod, loadDashboardData]);
 
   function navigate(nextPage: Page) {
-    if (databaseRole && !rolePages[databaseRole].includes(nextPage)) {
+    if (!canOpen(nextPage)) {
       addNotice("Your account does not have access to that page.");
       return;
     }
@@ -1020,7 +987,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     setConnecting(true);
     setConnectionError("");
     try {
-      const { user } = await apiRequest<{ user: { role: AppRole; name: string } }>("/api/auth/login", {
+      const { user } = await apiRequest<{ user: SignedInUser }>("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: loginEmail, password: loginPassword }),
@@ -1035,6 +1002,20 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     }
   }
 
+  async function openDemo() {
+    setConnecting(true);
+    setConnectionError("");
+    try {
+      const { user } = await apiRequest<{ user: SignedInUser }>("/api/auth/demo", { method: "POST" });
+      setWorkspaceLoading(true);
+      await loadWorkspace(user);
+    } catch (error) {
+      setConnectionError(error instanceof Error ? error.message : "Unable to open the demo.");
+    } finally {
+      setConnecting(false);
+    }
+  }
+
   async function disconnectDatabase() {
     try {
       await apiRequest<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
@@ -1042,13 +1023,13 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       setProducts([]);
       setProductCategories([]);
       setOrders([]);
-      setUsers([]);
       setInventoryMovements([]);
       setSuppliers([]);
       setPurchases([]);
       setExpenses([]);
       setExpenseCategories([]);
       setDatabaseRole(null);
+      setAccount(null);
       setProfileName("");
       setSettingsLogo(null);
       setLoginLogoAvailable(false);
@@ -1104,58 +1085,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       addNotice("Category deleted.");
     } catch (error) {
       addNotice(error instanceof Error ? error.message : "Unable to delete category.");
-    }
-  }
-
-  function startUserEdit(user: ManagedUser | null) {
-    setEditingUser(user);
-    setUserName(user?.name ?? "");
-    setUserEmail(user?.email ?? "");
-    setUserPassword("");
-    setUserRole(user?.role ?? "CASHIER");
-    setFormError("");
-    setDialog("user");
-  }
-
-  async function saveUser(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!userName.trim() || !userEmail.trim()) {
-      setFormError("Name and email are required.");
-      return;
-    }
-    if ((!editingUser && userPassword.length < 12) || (userPassword && userPassword.length < 12)) {
-      setFormError("Passwords must contain at least 12 characters.");
-      return;
-    }
-    const input = {
-      name: userName.trim(),
-      email: userEmail.trim(),
-      role: userRole,
-      ...(!editingUser || userPassword ? { password: userPassword } : {}),
-    };
-    try {
-      await apiRequest(editingUser ? `/api/users/${editingUser.id}` : "/api/users", {
-        method: editingUser ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
-      });
-      await loadUsersPage();
-      setDialog(null);
-      addNotice(editingUser ? "User updated." : "User created.");
-    } catch (error) {
-      setFormError(error instanceof Error ? error.message : "Unable to save user.");
-    }
-  }
-
-  async function deleteUser(user: ManagedUser) {
-    try {
-      await apiRequest(`/api/users/${user.id}`, { method: "DELETE" });
-      await loadUsersPage();
-      setUserDeleteTarget(null);
-      setDialog(null);
-      addNotice("User deleted.");
-    } catch (error) {
-      addNotice(error instanceof Error ? error.message : "Unable to delete user.");
     }
   }
 
@@ -1311,6 +1240,11 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   }
 
   async function refreshInventoryData() {
+    if (!canOpen("Inventory")) {
+      const { products: visible } = await apiRequest<{ products: ApiProduct[] }>("/api/products");
+      setProducts(visible.map(fromApiProduct));
+      return;
+    }
     const body = await apiRequest<{ products: ApiProduct[]; movements: ApiMovement[] }>("/api/inventory");
     setProducts(body.products.map(fromApiProduct));
     setInventoryMovements(body.movements.map(fromApiMovement));
@@ -1318,7 +1252,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
 
   async function refreshAfterVoiceChange() {
     try {
-      const isCashier = databaseRole === "CASHIER";
       const [productBody, customerBody, categoryBody, orderBody] = await Promise.all([
         apiRequest<{ products: ApiProduct[] }>("/api/products"),
         apiRequest<{ customers: ApiCustomer[] }>("/api/customers?limit=100"),
@@ -1333,11 +1266,9 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       })));
       setOrders(orderBody.orders.map(fromApiOrder));
       setOrdersTotalCount(orderBody.totalCount);
-      if (!isCashier) {
-        const [expenseBody] = await Promise.all([
-          apiRequest<{ expenses: ApiExpense[] }>("/api/expenses"),
-          refreshInventoryData(),
-        ]);
+      if (canOpen("Inventory")) await refreshInventoryData();
+      if (canOpen("Expenses")) {
+        const expenseBody = await apiRequest<{ expenses: ApiExpense[] }>("/api/expenses");
         setExpenses(expenseBody.expenses.map(fromApiExpense));
       }
     } catch (error) {
@@ -1807,6 +1738,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
 
   const allNavItems: { name: Page; icon: typeof LayoutDashboard; section: string }[] = [
     { name: "Dashboard", icon: LayoutDashboard, section: "OVERVIEW" },
+    { name: "Control", icon: ShieldCheck, section: "OVERVIEW" },
     { name: "Sales", icon: ShoppingBag, section: "WORKSPACE" },
     { name: "Orders", icon: FileText, section: "WORKSPACE" },
     { name: "Products", icon: Package, section: "WORKSPACE" },
@@ -1818,9 +1750,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     { name: "Expenses", icon: Wallet, section: "WORKSPACE" },
     { name: "Reports", icon: BarChart3, section: "MANAGE" },
     { name: "Settings", icon: Settings, section: "MANAGE" },
-    { name: "Users", icon: Users, section: "MANAGE" },
   ];
-  const navItems = allNavItems.filter((item) => rolePages[databaseRole ?? "ADMIN"].includes(item.name));
+  const navItems = allNavItems.filter((item) => canOpen(item.name));
 
   function renderNavigation(mobile = false) {
     const mobilePages: Record<AppRole, Page[]> = {
@@ -1829,7 +1760,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       CASHIER: ["Dashboard", "Sales", "Products", "Customers", "Orders"],
     };
     const shown = mobile
-      ? mobilePages[databaseRole ?? "ADMIN"].map((name) => allNavItems.find((item) => item.name === name)).filter((item): item is typeof allNavItems[number] => Boolean(item))
+      ? mobilePages[databaseRole ?? "ADMIN"].map((name) => allNavItems.find((item) => item.name === name)).filter((item): item is typeof allNavItems[number] => Boolean(item && canOpen(item.name)))
       : navItems;
     return shown.map((item, index) => {
       const previous = shown[index - 1];
@@ -1872,6 +1803,10 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         <label>Password<input type="password" autoComplete="current-password" required value={loginPassword} onChange={(event) => setLoginPassword(event.target.value)} /></label>
         {(connectionError || workspaceError) && <p className="connection-error" role="alert">{connectionError || workspaceError}</p>}
         <button className="button button-accent auth-submit" disabled={connecting}>{connecting ? "Signing in…" : "Sign in"}</button>
+        {demoAvailable && <div className="auth-demo">
+          <button type="button" className="button button-outline auth-submit" disabled={connecting} onClick={() => void openDemo()}>Try the demo</button>
+          <small>No account needed. You get your own private demo shop in this browser.</small>
+        </div>}
       </form>
     </main>;
   }
@@ -2043,13 +1978,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             {reportKind === "Profit & Loss" && <div className="report-stats pnl-stats"><div className="report-stat"><span>Revenue</span><strong>{money(reportData?.summary.grossRevenue ?? 0)}</strong></div><div className="report-stat"><span>Cost of goods</span><strong>{money(reportData?.summary.costOfGoods ?? 0)}</strong></div><div className="report-stat"><span>Operating expenses</span><strong>{money(reportData?.summary.expenseTotal ?? 0)}</strong></div><div className="report-stat pnl-total"><span>Net profit</span><strong>{money(reportData?.summary.netProfit ?? 0)}</strong><small>Revenue less cost of goods and expenses</small></div></div>}
           </div>}
 
-          {page === "Users" && <div className="users-page">
-            <SectionTitle eyebrow="ACCESS CONTROL" title="Users" action={<button className="button button-accent" onClick={() => startUserEdit(null)}><Plus size={15} />Add user</button>} />
-            <section className="panel products-table-panel"><div className="panel-heading"><div><p className="eyebrow">STAFF ACCOUNTS</p><h2>{usersTotalCount} users</h2></div><div className="table-toolbar"><label className="search-field"><Search size={15} /><input placeholder="Search name or email" value={userSearch} onChange={(event) => { setUserSearch(event.target.value); setUserPage(1); }} /></label><select className="select-small" value={userRoleFilter} onChange={(event) => { setUserRoleFilter(event.target.value); setUserPage(1); }} aria-label="Filter users by role"><option value="ALL">All roles</option><option value="ADMIN">Admin</option><option value="MANAGER">Manager</option><option value="CASHIER">Cashier</option></select></div></div>
-              {usersError && <p className="report-error" role="alert">{usersError}</p>}
-              {usersLoading ? <div className="loading-banner"><span />Loading users…</div> : <div className="table-scroll"><table className="data-table"><thead><tr><th>NAME</th><th>EMAIL</th><th>ROLE</th><th>CREATED</th><th>ACTIONS</th></tr></thead><tbody>{users.map((user) => <tr key={user.id}><td><strong>{user.name}</strong></td><td>{user.email}</td><td><span className="category-label">{user.role}</span></td><td>{new Date(user.createdAt).toLocaleDateString()}</td><td><div className="row-actions"><button className="icon-button tiny" aria-label={`Edit ${user.name}`} onClick={() => startUserEdit(user)}><Settings size={15} /></button><button className="icon-button tiny delete-button" aria-label={`Delete ${user.name}`} onClick={() => { setUserDeleteTarget(user); setDialog("confirm-user-delete"); }}><X size={15} /></button></div></td></tr>)}</tbody></table>{users.length === 0 && <div className="empty-state"><Users size={22} /><strong>No users found</strong><span>Add an account or update your search and role filters.</span></div>}<Pagination currentPage={userPage} pageCount={usersPageCount} onChange={setUserPage} /></div>}
-            </section>
-          </div>}
+          {page === "Control" && account?.isSuperAdmin && <ControlPanel onNotice={addNotice} />}
 
           {page === "Settings" && <div className="settings-page"><SectionTitle eyebrow="YOUR WORKSPACE" title="Settings" /><div className="settings-layout"><section className="panel settings-panel"><div className="panel-heading"><div><p className="eyebrow">STORE PROFILE</p><h2>Business information</h2></div></div>
             <form className="settings-business-form" onSubmit={saveStoreSettings}>
@@ -2057,7 +1986,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
               {formError && <p className="form-error" role="alert">{formError}</p>}
               <label className="settings-label">Business name<input required value={settingsDraft.businessName} onChange={(event) => setSettingsDraft((current) => ({ ...current, businessName: event.target.value }))} /></label>
               <label className="settings-label">Business address<input value={settingsDraft.address ?? ""} onChange={(event) => setSettingsDraft((current) => ({ ...current, address: event.target.value }))} /></label>
-              <div className="settings-two-col"><label className="settings-label">Phone<input value={settingsDraft.phone ?? ""} onChange={(event) => setSettingsDraft((current) => ({ ...current, phone: event.target.value }))} /></label><label className="settings-label">Currency<select value={settingsDraft.currency} onChange={(event) => setSettingsDraft((current) => ({ ...current, currency: event.target.value }))}><option value="USD">USD — US Dollar</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — British Pound</option><option value="CAD">CAD — Canadian Dollar</option><option value="AUD">AUD — Australian Dollar</option></select></label></div>
+              <div className="settings-two-col"><label className="settings-label">Phone<input value={settingsDraft.phone ?? ""} onChange={(event) => setSettingsDraft((current) => ({ ...current, phone: event.target.value }))} /></label><label className="settings-label">Currency<select value={settingsDraft.currency} onChange={(event) => setSettingsDraft((current) => ({ ...current, currency: event.target.value }))}><option value="PKR">PKR — Pakistani Rupee</option><option value="USD">USD — US Dollar</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — British Pound</option><option value="CAD">CAD — Canadian Dollar</option><option value="AUD">AUD — Australian Dollar</option></select></label></div>
               <label className="settings-label settings-tax-label">Tax rate (%)<input type="number" min="0" max="100" step="0.01" value={settingsDraft.taxRate} onChange={(event) => setSettingsDraft((current) => ({ ...current, taxRate: Number(event.target.value) }))} /></label>
               {connectionError && <p className="form-error" role="alert">{connectionError}</p>}
               <div className="settings-form-actions"><button className="button button-accent" type="submit">Save business settings</button></div>
@@ -2068,7 +1997,8 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         <footer className="app-footer"><span>© {new Date().getFullYear()} {storeSettings.businessName}</span><span>Store operations workspace</span></footer>
       </div>
       <nav className="mobile-nav">{renderNavigation(true)}</nav>
-      <VoiceAssistant
+      <Presence features={account?.features ?? []} />
+      {account?.features.includes("Voice") && <VoiceAssistant
         language={voiceLanguage}
         onLanguageChange={setVoiceLanguage}
         speakReplies={speakVoiceReplies}
@@ -2077,7 +2007,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         onAutoSaveChange={setAutoSaveVoice}
         onRecordsChanged={() => void refreshAfterVoiceChange()}
         onPrintOrder={printVoiceOrder}
-      />
+      />}
       {notice && <div className="toast"><span className="toast-check"><Check size={14} /></span>{notice}<button onClick={() => setNotice("")} aria-label="Dismiss"><X size={15} /></button></div>}
 
       {dialog === "product" && <Modal title={editingProduct ? "Edit product" : "Add a product"} onClose={() => setDialog(null)}>
@@ -2087,10 +2017,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         <form className="product-form" onSubmit={saveCategory}><label>Category name<input autoFocus required value={categoryName} onChange={(event) => setCategoryName(event.target.value)} /></label>{formError && <p className="form-error" role="alert">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">{editingCategory ? "Save category" : "Add category"}</button></div></form>
       </Modal>}
       {dialog === "confirm-category-delete" && categoryDeleteTarget && <Modal title="Delete this category?" onClose={() => setDialog(null)}><p className="confirm-copy">Delete <strong>{categoryDeleteTarget.name}</strong>? Categories with associated products cannot be removed.</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog(null)}>Keep category</button><button className="button button-danger" onClick={() => deleteCategory(categoryDeleteTarget)}>Delete category</button></div></Modal>}
-      {dialog === "user" && <Modal title={editingUser ? "Edit user" : "Add user"} onClose={() => setDialog(null)}>
-        <form className="product-form" onSubmit={saveUser}><label>Name<input autoFocus required value={userName} onChange={(event) => setUserName(event.target.value)} /></label><label>Email<input type="email" autoComplete="email" required value={userEmail} onChange={(event) => setUserEmail(event.target.value)} /></label><label>{editingUser ? "New password (leave blank to keep current)" : "Password"}<input type="password" autoComplete="new-password" required={!editingUser} minLength={12} value={userPassword} onChange={(event) => setUserPassword(event.target.value)} /></label><label>Role<select value={userRole} onChange={(event) => setUserRole(event.target.value as AppRole)}><option value="ADMIN">Admin</option><option value="MANAGER">Manager</option><option value="CASHIER">Cashier</option></select></label>{formError && <p className="form-error" role="alert">{formError}</p>}<div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setDialog(null)}>Cancel</button><button className="button button-accent" type="submit">{editingUser ? "Save changes" : "Create user"}</button></div></form>
-      </Modal>}
-      {dialog === "confirm-user-delete" && userDeleteTarget && <Modal title="Delete this user?" onClose={() => setDialog(null)}><p className="confirm-copy">Delete <strong>{userDeleteTarget.name}</strong>? Users with order, inventory, or expense activity cannot be removed.</p><div className="modal-actions"><button className="button button-outline" onClick={() => setDialog(null)}>Keep user</button><button className="button button-danger" onClick={() => deleteUser(userDeleteTarget)}>Delete user</button></div></Modal>}
       {dialog === "checkout" && <Modal title="Complete your sale" onClose={() => setDialog(null)}>
         <div className="checkout-modal-total"><span>Total due</span><strong>{money(cartTotal)}</strong></div>
         <p className="modal-label">Choose a payment method</p>

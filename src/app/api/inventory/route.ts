@@ -1,10 +1,10 @@
 import { requireRole } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { errorResponse } from "@/lib/validation";
 
 export async function GET() {
-  const authorization = await requireRole(["ADMIN", "MANAGER"]);
+  const authorization = await requireRole(["ADMIN", "MANAGER"], "Inventory");
   if (authorization.error) return authorization.error;
+  const prisma = authorization.db;
   try {
     const [products, movements] = await Promise.all([
       prisma.product.findMany({

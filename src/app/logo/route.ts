@@ -1,10 +1,10 @@
-import { prisma } from "@/lib/prisma";
+import { getSession } from "@/lib/auth";
+import { MAIN_SHOP, shopDb } from "@/lib/shop-db";
 import { errorResponse, logoDataUrlPattern } from "@/lib/validation";
 
 async function serveLogo(includeBody: boolean) {
   try {
-    const settings = await prisma.storeSettings.findUnique({
-      where: { id: 1 },
+    const settings = await shopDb((await getSession())?.shopId ?? MAIN_SHOP).storeSettings.findFirst({
       select: { logoUrl: true },
     });
     if (!settings?.logoUrl) {
@@ -32,7 +32,7 @@ async function serveLogo(includeBody: boolean) {
 
     return new Response(includeBody ? new Uint8Array(image) : null, {
       headers: {
-        "Cache-Control": "public, max-age=60",
+        "Cache-Control": "private, no-cache",
         "Content-Length": String(image.length),
         "Content-Type": match[1],
         "X-Content-Type-Options": "nosniff",
