@@ -139,6 +139,10 @@ describe("command limits", () => {
     await countCommand(worker.id, "text");
     await expect(countCommand(worker.id, "text")).rejects.toThrow("all 1 typed commands");
     await countCommand(worker.id, "voice");
+    // The list always shows a real number, also for users without a limit of their own.
+    const { accounts, demos } = await listAccounts();
+    expect(accounts.find((item) => item.id === worker.id)).toMatchObject({ voiceLimit: 1000, textLimit: 1, voiceUsed: 1 });
+    expect(demos.find((item) => item.id === user.id)).toMatchObject({ voiceLimit: -1, textLimit: 0 });
   });
 });
 

@@ -21,7 +21,7 @@ Each sidebar module has a direct URL and its own App Router `page.tsx` entry:
 | Expenses | `/expenses` |
 | Reports | `/reports` |
 | Settings | `/settings` |
-| Control (super admin only) | `/control` |
+| Accounts, Demo users, Activity log (super admin only) | `/accounts`, `/demo-users`, `/activity` |
 
 The root route (`/`) sends signed-out visitors to `/login` and signed-in users to `/dashboard`. Role restrictions apply to direct navigation as well as the sidebar.
 
@@ -116,9 +116,9 @@ It also creates `ahmad@gmail.com` (a normal Admin of the main shop, password `SE
 
 - **Demo:** "Try the demo" on the sign-in page opens a private shop with a few sample products, named `demo_1`, `demo_2`, and so on. A signed cookie remembers the browser for a year, so closing it or signing out continues the same demo and the same command count. Clearing cookies or using a private window starts a new demo; one network can start at most 10 per day.
 - **Private data:** every shop table has a `shopId`. `requireRole()` returns a database client (`shopDb`) that adds the caller's shop to every query. Request code must use that client and never the plain `prisma` client for shop data. The main shop is `main`; demo users can never create sign-in accounts.
-- **Control page:** the super admin sees all accounts and demo users, who is live now, and a log of visits with time, device, and number of commands. For each user the super admin can edit the name, email, and password, choose which parts of the software are available, set the voice and text limits, choose or change the shop, send a message that appears only to that user, switch the login off, or delete it. An account with sales history is switched off instead of deleted, so the records stay complete.
+- **Super admin pages:** Accounts and Demo users list everyone with search and filters, and show who is live and how many commands are used. The Activity log lists visits with time, device, and number of commands, for everyone or one user. On a user's own page the super admin can edit the name, email, and password, choose which parts of the software are available, set the voice and text limits, choose or change the shop, send a message that appears only to that user, switch the login off, or delete it. An account with sales history is switched off instead of deleted, so the records stay complete.
 - **Accounts and shops:** only the super admin can add, edit, or delete accounts; there is no Users page for other admins. A new Admin gets an empty private shop by default, while Managers and Cashiers join an existing one. Accounts in the same shop share all its data. Moving an account to another shop signs it out and leaves its earlier records in the old shop. The super admin can switch their own shop the same way to look into any shop.
-- **Limits:** voice and typed commands are counted separately over the last 60 minutes. A demo user gets 4 of each by default; the default and each user's own limit can be a number, unlimited, or off. Commands that fail because the voice service is down are not counted.
+- **Limits:** voice and typed commands are counted separately over the last 60 minutes. A demo user gets 4 of each by default; the default and each user's own limit is a number (0 means none) or unlimited. Commands that fail because the voice service is down are not counted.
 
 ### Voice assistant configuration and operation
 
@@ -134,7 +134,7 @@ Audio is limited by `VOICE_MAX_AUDIO_BYTES` (default 1,000,000 bytes) and accept
 0 * * * * cd /srv/generic_soft && /usr/bin/node scripts/purge-voice-drafts.mjs
 ```
 
-Set `VOICE_MAX_AMOUNT` (default `200000`), `VOICE_MAX_PER_MINUTE` (default `15`), and `VOICE_MAX_PER_HOUR` (default `120`) to tune server-side limits. These limits count spoken or typed commands, not confirmations. The hourly value applies to users without a limit of their own; the per-minute value applies to everyone. The per-user rate limit is stored in the database and works across app instances. Production voice-brain URLs must use HTTPS unless the service uses a private network address; a local VPS deployment can run voice-brain on `127.0.0.1:8001`.
+Set `VOICE_MAX_AMOUNT` (default `200000`), `VOICE_MAX_PER_MINUTE` (default `15`), and `VOICE_MAX_PER_HOUR` (default `120`) to tune server-side limits. These limits count spoken or typed commands, not confirmations. The hourly value applies separately to voice and typed commands of accounts without a limit of their own; the per-minute value applies to everyone. The per-user rate limit is stored in the database and works across app instances. Production voice-brain URLs must use HTTPS unless the service uses a private network address; a local VPS deployment can run voice-brain on `127.0.0.1:8001`.
 
 For VPS deployment, run the POS app and MySQL on the server, run voice-brain bound to `127.0.0.1` (not a public interface), and put the POS app behind a reverse proxy that terminates HTTPS. Configure the voice environment variables in the server's environment, keep `VOICE_BRAIN_KEY` private, and leave voice disabled until connectivity and permissions have been tested.
 

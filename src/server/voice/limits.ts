@@ -21,22 +21,25 @@ function configuredRateLimit(name: "VOICE_MAX_PER_MINUTE" | "VOICE_MAX_PER_HOUR"
   }
 }
 
-/** This user's own hourly limit: a number, unlimited, or null for the normal server-wide limit. */
+/** The hourly limit of a user without one of their own: the demo setting, or the server-wide value. */
+export function generalLimit(isDemo: boolean, kind: CommandKind, settings: { demoVoiceLimit: number; demoTextLimit: number }) {
+  if (!isDemo) return configuredRateLimit("VOICE_MAX_PER_HOUR", 120);
+  return kind === "voice" ? settings.demoVoiceLimit : settings.demoTextLimit;
+}
+
 async function hourlyLimit(userId: string, kind: CommandKind) {
   const user = await prisma.user.findUniqueOrThrow({
     where: { id: userId },
     select: { isDemo: true, voiceLimit: true, textLimit: true },
   });
   const own = kind === "voice" ? user.voiceLimit : user.textLimit;
-  if (own !== null || !user.isDemo) return own;
-  const settings = await getSystemSettings();
-  return kind === "voice" ? settings.demoVoiceLimit : settings.demoTextLimit;
+  return own ?? generalLimit(user.isDemo, kind, await getSystemSettings());
 }
 
 /** What the browser shows: how many commands are left this hour, and when the next one is free. */
 export async function commandUsage(userId: string, kind: CommandKind) {
   const limit = await hourlyLimit(userId, kind);
-  if (limit === null || limit === UNLIMITED) return { limit: null, left: null, nextAt: null };
+  if (limit === UNLIMITED) return { limit: null, left: null, nextAt: null };
   const recent = await prisma.voiceRequestLog.findMany({
     where: { userId, kind, createdAt: { gt: new Date(Date.now() - HOUR) } },
     orderBy: { createdAt: "desc" },
@@ -57,17 +60,16 @@ export async function countCommand(userId: string, kind: CommandKind) {
   return prisma.$transaction(async (transaction) => {
     // Lock the user row, so two commands sent together cannot both take the last place.
     await transaction.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
-    const [lastMinute, lastHour, sameKind] = await Promise.all([
+    const [lastMinute, sameKind] = await Promise.all([
       transaction.voiceRequestLog.count({ where: { userId, createdAt: { gt: minuteAgo } } }),
-      transaction.voiceRequestLog.count({ where: { userId, createdAt: { gt: hourAgo } } }),
       transaction.voiceRequestLog.findMany({
         where: { userId, kind, createdAt: { gt: hourAgo } },
         orderBy: { createdAt: "desc" },
-        take: Math.max(limit ?? 0, 1),
+        take: Math.max(limit, 1),
         select: { createdAt: true },
       }),
     ]);
-    if (limit !== null && limit !== UNLIMITED && (limit === 0 || sameKind.length >= limit)) {
+    if (limit !== UNLIMITED && (limit === 0 || sameKind.length >= limit)) {
       const minutes = Math.max(1, Math.ceil((sameKind.at(-1) ? sameKind.at(-1)!.createdAt.getTime() + HOUR - now : 0) / 60_000));
       const name = kind === "voice" ? { en: "voice", ur: "آواز" } : { en: "typed", ur: "لکھے ہوئے" };
       throw limit === 0
@@ -79,8 +81,7 @@ export async function countCommand(userId: string, kind: CommandKind) {
           429,
         );
     }
-    if (lastMinute >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 15) ||
-        (limit === null && lastHour >= configuredRateLimit("VOICE_MAX_PER_HOUR", 120))) {
+    if (lastMinute >= configuredRateLimit("VOICE_MAX_PER_MINUTE", 15)) {
       throw new VoiceServiceError("Too many voice requests. Please wait a moment and try again.", 429);
     }
     return transaction.voiceRequestLog.create({ data: { userId, kind }, select: { id: true } });

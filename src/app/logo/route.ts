@@ -3,8 +3,9 @@ import { MAIN_SHOP, shopDb } from "@/lib/shop-db";
 import { errorResponse, logoDataUrlPattern } from "@/lib/validation";
 
 async function serveLogo(includeBody: boolean) {
+  const session = await getSession();
   try {
-    const settings = await shopDb((await getSession())?.shopId ?? MAIN_SHOP).storeSettings.findFirst({
+    const settings = await shopDb(session?.shopId ?? MAIN_SHOP).storeSettings.findFirst({
       select: { logoUrl: true },
     });
     if (!settings?.logoUrl) {

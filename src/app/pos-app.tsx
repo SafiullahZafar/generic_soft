@@ -54,7 +54,8 @@ import type { Prisma } from "@prisma/client";
 import { calculateOrderTotals, decimal, money as roundMoney } from "@/lib/decimal-math";
 import CustomerWorkspace from "./customers/customer-workspace";
 import type { AppRole, Feature } from "@/lib/access";
-import ControlPanel from "./control/control-panel";
+import AccountsPage from "./control/accounts-page";
+import ActivityPage from "./control/activity-page";
 import Presence from "./presence";
 import VoiceAliasSettings from "./voice/voice-settings";
 import VoiceAssistant, { type VoiceLanguage } from "./voice/voice-assistant";
@@ -217,7 +218,8 @@ type ExpenseCategory = { id: number; name: string; isSystem: boolean };
 type Expense = { id: string; date: string; categoryId: number; categoryName: string; amount: number; paymentMethod: string; description: string; receiptUrl: string | null; recurring: boolean };
 type StoreSettings = { businessName: string; address: string | null; phone: string | null; currency: string; taxRate: number; logoUrl: string | null };
 type SignedInUser = { name: string; role: AppRole; isDemo: boolean; isSuperAdmin: boolean; features: Feature[] };
-export type Page = "Dashboard" | "Sales" | "Products" | "Customers" | "Orders" | "Inventory" | "Purchases" | "Suppliers" | "Expenses" | "Reports" | "Settings" | "Categories" | "Control";
+type SuperAdminPage = "Accounts" | "Demo users" | "Activity log";
+export type Page = "Dashboard" | "Sales" | "Products" | "Customers" | "Orders" | "Inventory" | "Purchases" | "Suppliers" | "Expenses" | "Reports" | "Settings" | "Categories" | SuperAdminPage;
 
 const pageRoutes: Record<Page, string> = {
   Dashboard: "/dashboard",
@@ -232,7 +234,9 @@ const pageRoutes: Record<Page, string> = {
   Expenses: "/expenses",
   Reports: "/reports",
   Settings: "/settings",
-  Control: "/control",
+  Accounts: "/accounts",
+  "Demo users": "/demo-users",
+  "Activity log": "/activity",
 };
 
 const pageForRoute = Object.fromEntries(
@@ -706,7 +710,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const profileInitials = profileName.split(/\s+/).map((part) => part[0] ?? "").join("").slice(0, 2).toUpperCase();
   const canOpen = useCallback((target: Page) => {
     if (!account) return true;
-    if (target === "Control") return account.isSuperAdmin;
+    if (target === "Accounts" || target === "Demo users" || target === "Activity log") return account.isSuperAdmin;
     return rolePages[account.role].includes(target) && (target === "Dashboard" || account.features.includes(target));
   }, [account]);
   const profileRoleLabel = account?.isSuperAdmin ? "Super admin" : account?.isDemo ? "Demo" : databaseRole ? `${databaseRole[0]}${databaseRole.slice(1).toLowerCase()}` : "Store manager";
@@ -922,7 +926,9 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       addNotice("Your account does not have access to that page.");
       return;
     }
-    router.push(pageRoutes[nextPage]);
+    // From one opened account back to the list: only the part after "#" changes.
+    if (nextPage === page && window.location.hash) window.location.hash = "";
+    else router.push(pageRoutes[nextPage]);
     setMobileMenu(false);
     if (nextPage === "Reports" && databaseConnected) {
       if (reportKind === "Receivables") void loadReceivablesData();
@@ -1738,7 +1744,9 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
 
   const allNavItems: { name: Page; icon: typeof LayoutDashboard; section: string }[] = [
     { name: "Dashboard", icon: LayoutDashboard, section: "OVERVIEW" },
-    { name: "Control", icon: ShieldCheck, section: "OVERVIEW" },
+    { name: "Accounts", icon: ShieldCheck, section: "SUPER ADMIN" },
+    { name: "Demo users", icon: Users, section: "SUPER ADMIN" },
+    { name: "Activity log", icon: Activity, section: "SUPER ADMIN" },
     { name: "Sales", icon: ShoppingBag, section: "WORKSPACE" },
     { name: "Orders", icon: FileText, section: "WORKSPACE" },
     { name: "Products", icon: Package, section: "WORKSPACE" },
@@ -1978,7 +1986,11 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
             {reportKind === "Profit & Loss" && <div className="report-stats pnl-stats"><div className="report-stat"><span>Revenue</span><strong>{money(reportData?.summary.grossRevenue ?? 0)}</strong></div><div className="report-stat"><span>Cost of goods</span><strong>{money(reportData?.summary.costOfGoods ?? 0)}</strong></div><div className="report-stat"><span>Operating expenses</span><strong>{money(reportData?.summary.expenseTotal ?? 0)}</strong></div><div className="report-stat pnl-total"><span>Net profit</span><strong>{money(reportData?.summary.netProfit ?? 0)}</strong><small>Revenue less cost of goods and expenses</small></div></div>}
           </div>}
 
-          {page === "Control" && account?.isSuperAdmin && <ControlPanel onNotice={addNotice} />}
+          {account?.isSuperAdmin && <>
+            {page === "Accounts" && <AccountsPage key="staff" kind="staff" onNotice={addNotice} />}
+            {page === "Demo users" && <AccountsPage key="demo" kind="demo" onNotice={addNotice} />}
+            {page === "Activity log" && <ActivityPage />}
+          </>}
 
           {page === "Settings" && <div className="settings-page"><SectionTitle eyebrow="YOUR WORKSPACE" title="Settings" /><div className="settings-layout"><section className="panel settings-panel"><div className="panel-heading"><div><p className="eyebrow">STORE PROFILE</p><h2>Business information</h2></div></div>
             <form className="settings-business-form" onSubmit={saveStoreSettings}>

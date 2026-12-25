@@ -9,6 +9,7 @@ import { prisma } from "@/lib/prisma";
 import { getSystemSettings } from "@/lib/system-settings";
 import { userInput } from "@/lib/validation";
 import { deleteDemo } from "@/server/demo-service";
+import { generalLimit } from "@/server/voice/limits";
 import { listShops, openShop } from "@/server/shop-service";
 
 /** In place of a shop id: open a new, empty shop for this account. */
@@ -86,6 +87,8 @@ export async function listAccounts() {
       ...user,
       features: parseFeatures(user.features),
       roleFeatures: allowedFeatures({ ...user, role, features: null }),
+      voiceLimit: user.voiceLimit ?? generalLimit(user.isDemo, "voice", settings),
+      textLimit: user.textLimit ?? generalLimit(user.isDemo, "text", settings),
       isLive: Boolean(user.lastSeenAt && user.lastSeenAt > liveSince),
       device: devices.get(user.id) ?? null,
       voiceUsed: usedThisHour(user.id, "voice"),
@@ -182,11 +185,13 @@ export async function sendMessage(sentById: string, input: z.infer<typeof messag
 }
 
 /** Visits, newest first: who, when, for how long, on which device and how many commands. */
-export async function listVisits(filter: { who: "all" | "staff" | "demo"; userId?: string; page: number }) {
+export async function listVisits(filter: { who: "all" | "staff" | "demo"; userId?: string; from?: string; page: number }) {
   const pageSize = 25;
   const where: Prisma.UsageSessionWhereInput = {
     ...(filter.who === "all" ? {} : { user: { isDemo: filter.who === "demo" } }),
     ...(filter.userId ? { userId: filter.userId } : {}),
+    // A visit that began earlier but was still going on then belongs to the period too.
+    ...(filter.from ? { lastSeenAt: { gte: new Date(filter.from) } } : {}),
   };
   const [rows, count] = await Promise.all([
     prisma.usageSession.findMany({

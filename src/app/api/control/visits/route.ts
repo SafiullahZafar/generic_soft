@@ -6,6 +6,7 @@ import { controlErrorResponse } from "../error-response";
 const visitsQuery = z.object({
   who: z.enum(["all", "staff", "demo"]).catch("all"),
   userId: z.string().max(191).optional(),
+  from: z.string().datetime().optional(),
   page: z.coerce.number().int().min(1).catch(1),
 });
 
