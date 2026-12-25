@@ -1890,42 +1890,40 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     return (
       <main className="auth-screen">
         <div className="auth-layout">
-          <aside className="auth-panel">
-            <div className="auth-panel-content">
-              <div className="auth-panel-logo">
-                <ShoppingBag size={28} strokeWidth={2} />
-              </div>
-              <h2 className="auth-panel-title">Your business,<br />beautifully managed.</h2>
-              <p className="auth-panel-subtitle">Sales, inventory, expenses, and reports — all in one workspace built for speed.</p>
-              <ul className="auth-feature-list">
-                <li><span className="auth-feature-dot" /><span>Real-time sales &amp; inventory</span></li>
-                <li><span className="auth-feature-dot" /><span>Smart expense tracking</span></li>
-                <li><span className="auth-feature-dot" /><span>Detailed profit reports</span></li>
-                <li><span className="auth-feature-dot" /><span>Multi-role staff access</span></li>
-              </ul>
-            </div>
-            <div className="auth-panel-footer">
-              <span>Powered by PixoraSoftTech</span>
-            </div>
-          </aside>
 
-          <div className="auth-form-side">
-            <form className="auth-card" onSubmit={connectToDatabase}>
-              <div className="auth-brand">
-                {storeSettings.logoUrl || loginLogoAvailable
-                  ? <Image src="/logo" alt={storeSettings.businessName || "Business logo"} width={160} height={44} unoptimized />
-                  : <div className="auth-brand-mark"><ShoppingBag size={22} strokeWidth={2} /><strong>{storeSettings.businessName || "Point of Sale"}</strong></div>}
+          {/* Left white panel — brand + tagline */}
+          <div className="auth-left">
+            <div className="auth-left-top">
+              <div className="auth-left-logo">
+                <ShoppingBag size={20} strokeWidth={2.5} />
               </div>
+              <span className="auth-left-name">{storeSettings.businessName || "PixoraPOS"}</span>
+            </div>
+            <div className="auth-left-bottom">
+              <h2 className="auth-left-tagline">Where your<br />business grows.</h2>
+              <div className="auth-left-social">
+                <div className="auth-avatars">
+                  <span className="auth-avatar-bubble" style={{background:"#e8d5c4"}}>A</span>
+                  <span className="auth-avatar-bubble" style={{background:"#c4d5e8"}}>B</span>
+                  <span className="auth-avatar-bubble" style={{background:"#d5e8c4"}}>C</span>
+                </div>
+                <span>Trusted by 500+ businesses</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Right dark panel — form */}
+          <div className="auth-right">
+            <form className="auth-card" onSubmit={connectToDatabase}>
 
               <div className="auth-heading">
-                <span className="auth-badge">SECURE SIGN IN</span>
                 <h1>Welcome back</h1>
-                <p>Sign in with your staff account to continue.</p>
+                <p>Sign in to your {storeSettings.businessName || "POS"} workspace.</p>
               </div>
 
               <div className="auth-fields">
                 <div className="auth-field-group">
-                  <label className="auth-label" htmlFor="auth-email">Email address</label>
+                  <label className="auth-label" htmlFor="auth-email">Email</label>
                   <input
                     id="auth-email"
                     className="auth-input"
@@ -1939,7 +1937,9 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
                 </div>
 
                 <div className="auth-field-group">
-                  <label className="auth-label" htmlFor="auth-password">Password</label>
+                  <div className="auth-label-row">
+                    <label className="auth-label" htmlFor="auth-password">Password</label>
+                  </div>
                   <div className="auth-password-wrap">
                     <input
                       id="auth-password"
@@ -1980,17 +1980,19 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
                   <div className="auth-demo-divider"><span>or try a demo</span></div>
                   <div className="demo-choices">
                     <button type="button" className="auth-demo-btn" disabled={connecting} onClick={() => void openDemo("MART")}>
-                      <ShoppingBag size={14} />Mart demo
+                      <ShoppingBag size={15} />Mart demo
                     </button>
                     <button type="button" className="auth-demo-btn" disabled={connecting} onClick={() => void openDemo("KITCHEN")}>
-                      <CookingPot size={14} />Kitchen demo
+                      <CookingPot size={15} />Kitchen demo
                     </button>
                   </div>
                   <small>No account needed — your own private demo shop.</small>
                 </div>
               )}
+
             </form>
           </div>
+
         </div>
       </main>
     );
