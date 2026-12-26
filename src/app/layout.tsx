@@ -14,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Point of Sale",
-  description: "Point-of-sale workspace.",
+  title: "PixoraPOS",
+  description: "PixoraPOS point-of-sale workspace.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

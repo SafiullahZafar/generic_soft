@@ -2004,7 +2004,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         <button className="brand-lockup" onClick={() => navigate("Dashboard")} aria-label={`${storeSettings.businessName || "POS"} home`}>
           {storeSettings.logoUrl
             ? <Image className="sidebar-logo" src="/logo" alt={storeSettings.businessName || "Business logo"} width={190} height={42} unoptimized />
-            : <><span className="brand-mark" aria-hidden="true"><ShoppingBag size={17} strokeWidth={2} /></span><span className="brand-name">{storeSettings.businessName || "Point of Sale"}</span></>}
+            : <><span className="brand-mark" aria-hidden="true"><ShoppingBag size={17} strokeWidth={2} /></span><span className="brand-name">{storeSettings.businessName || "PixoraPOS"}</span></>}
         </button>
         <nav className="sidebar-nav">{renderNavigation()}</nav>
         <div className="sidebar-bottom">
