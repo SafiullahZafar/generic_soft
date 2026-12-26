@@ -24,6 +24,7 @@ Each sidebar module has a direct URL and its own App Router `page.tsx` entry:
 | Raw materials, Recipes (cooking shops only) | `/raw-materials`, `/recipes` |
 | Profit | `/profit` |
 | Accounts, Demo users, Activity log (super admin only) | `/accounts`, `/demo-users`, `/activity` |
+| Demo (public) | `/demo` |
 
 The root route (`/`) sends signed-out visitors to `/login` and signed-in users to `/dashboard`. Role restrictions apply to direct navigation as well as the sidebar.
 
@@ -133,7 +134,7 @@ It also creates `ahmad@gmail.com` (a normal Admin of the main shop, password `SE
 
 ### Demo, super admin, and command limits
 
-- **Demo:** "Try mart demo" and "Try cooking demo" on the sign-in page open a private shop of that kind with a few samples, named `demo_1`, `demo_2`, and so on. A signed cookie remembers the browser for a year, so closing it or signing out continues the same demo and the same command count. Clearing cookies or using a private window starts a new demo; one network can start at most 10 per day.
+- **Demo:** "Mart demo" and "Kitchen demo" on the sign-in page and on `/demo` open a private shop of that kind with a few samples, named `demo_1`, `demo_2`, and so on. A signed cookie remembers the browser for a year, so closing it or signing out continues the same demo and the same command count. Clearing cookies or using a private window starts a new demo; one network can start at most 10 per day.
 - **Private data:** every shop table has a `shopId`. `requireRole()` returns a database client (`shopDb`) that adds the caller's shop to every query. Request code must use that client and never the plain `prisma` client for shop data. The main shop is `main`; demo users can never create sign-in accounts.
 - **Super admin pages:** Accounts and Demo users list everyone with search and filters, and show who is live and how many commands are used. The Activity log lists visits with time, device, and number of commands, for everyone or one user. On a user's own page the super admin can edit the name, email, and password, choose which parts of the software are available, set the voice and text limits, choose or change the shop, send a message that appears only to that user, switch the login off, or delete it. An account with sales history is switched off instead of deleted, so the records stay complete.
 - **Accounts and shops:** only the super admin can add, edit, or delete accounts; there is no Users page for other admins. A new Admin gets an empty private shop by default, while Managers and Cashiers join an existing one. Accounts in the same shop share all its data. Moving an account to another shop signs it out and leaves its earlier records in the old shop. The super admin can switch their own shop the same way to look into any shop.

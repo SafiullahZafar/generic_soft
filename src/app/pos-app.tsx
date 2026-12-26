@@ -59,6 +59,7 @@ import type { BusinessType, Prisma, RecipeMode } from "@prisma/client";
 import { calculateOrderTotals, decimal, money as roundMoney } from "@/lib/decimal-math";
 import CustomerWorkspace from "./customers/customer-workspace";
 import type { AppRole, Feature, PageName } from "@/lib/access";
+import AuthBrand from "./auth/auth-brand";
 import AccountsPage from "./control/accounts-page";
 import ActivityPage from "./control/activity-page";
 import MaterialsPage from "./kitchen/materials-page";
@@ -549,7 +550,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   const [totalOrderCount, setTotalOrderCount] = useState(0);
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
-  const [loginLogoAvailable, setLoginLogoAvailable] = useState(false);
   const [cart, setCart] = useState<{ product: Product; quantity: number }[]>([]);
   const [cartQuantityDraft, setCartQuantityDraft] = useState<Record<number, string>>({});
   const [category, setCategory] = useState("All items");
@@ -762,21 +762,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
     return () => window.clearTimeout(timer);
   }, []);
   useEffect(() => {
-    let active = true;
-    fetch("/logo")
-      .then(async (response) => {
-        const hasLogo = response.headers.get("content-type")?.startsWith("image/") ?? false;
-        await response.arrayBuffer();
-        if (active) setLoginLogoAvailable(response.ok && hasLogo);
-      })
-      .catch(() => {
-        if (active) setLoginLogoAvailable(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-  useEffect(() => {
     if (authLoading || workspaceLoading) return;
     if (!databaseConnected) {
       if (pathname !== "/login") router.replace("/login");
@@ -838,7 +823,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       const savedSettings = { ...settingsBody.settings, taxRate: Number(settingsBody.settings.taxRate) };
       setStoreSettings(savedSettings);
       setSettingsDraft(savedSettings);
-      setLoginLogoAvailable(Boolean(savedSettings.logoUrl));
 
       {
         const [inventoryBody, supplierBody, purchaseBody, expenseBody, expenseCategoryBody] = await Promise.all([
@@ -1081,7 +1065,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       setAccount(null);
       setProfileName("");
       setSettingsLogo(null);
-      setLoginLogoAvailable(false);
       setStoreSettings({ businessName: "", address: "", phone: "", currency: "USD", taxRate: 0, logoUrl: null, businessType: "MART", recipeMode: "EXACT" });
       setSettingsDraft({ businessName: "", address: "", phone: "", currency: "USD", taxRate: 0, logoUrl: null, businessType: "MART", recipeMode: "EXACT" });
       setTotalOrderCount(0);
@@ -1697,7 +1680,6 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
         const saved = { ...body.settings, taxRate: Number(body.settings.taxRate) } as StoreSettings;
         setStoreSettings(saved);
         setSettingsDraft(saved);
-        setLoginLogoAvailable(Boolean(saved.logoUrl));
       }
       setSettingsLogo(null);
       addNotice("Store settings saved.");
@@ -1893,12 +1875,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
 
           {/* Left panel — brand + tagline */}
           <div className="auth-left">
-            <div className="auth-left-top">
-              <div className="auth-left-logo">
-                <ShoppingBag size={20} strokeWidth={2.5} />
-              </div>
-              <span className="auth-left-name">{storeSettings.businessName || "PixoraPOS"}</span>
-            </div>
+            <AuthBrand name={storeSettings.businessName || undefined} />
             <div className="auth-left-bottom">
               <h2 className="auth-left-tagline">Where your<br />business grows.</h2>
               <div className="auth-left-social">
