@@ -450,7 +450,7 @@ function ReceiptDocument({
         <header className="receipt-business">
           {settings.logoUrl
             ? <Image src="/logo" alt={settings.businessName} width={160} height={54} unoptimized />
-            : <strong>{settings.businessName || "Point of Sale"}</strong>}
+            : <strong>{settings.businessName || "SwiftTill"}</strong>}
           {settings.address && <span>{settings.address}</span>}
           {settings.phone && <span>{settings.phone}</span>}
           <div className="receipt-title">SALES RECEIPT</div>
@@ -497,7 +497,7 @@ function ReceiptDocument({
         </>}
         <footer className="receipt-thanks">
           <strong>{order.status === "Refunded" ? "Refund recorded" : "Thank you for your purchase"}</strong>
-          <span className="receipt-developer">Developed by PixoraSoftTech</span>
+          <span className="receipt-developer">Powered by SwiftTill</span>
         </footer>
       </article>
     </div>
@@ -1861,7 +1861,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
       <main className="auth-screen">
         <div className="auth-loading-card">
           <div className="auth-loading-ring"><span /><span /><span /></div>
-          <h1>Loading workspace</h1>
+          <h1>Loading SwiftTill</h1>
           <p>Verifying your session…</p>
         </div>
       </main>
@@ -1895,7 +1895,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
 
               <div className="auth-heading">
                 <h1>Welcome back</h1>
-                <p>Sign in to your {storeSettings.businessName || "POS"} workspace.</p>
+                <p>Sign in to your {storeSettings.businessName || "SwiftTill"} workspace.</p>
               </div>
 
               <div className="auth-fields">
@@ -1978,10 +1978,10 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
   return (
     <main className={`app-shell ${dialog === "receipt" || dialog === "order" ? "app-shell-with-receipt" : ""}`}>
       <aside className={`sidebar ${mobileMenu ? "sidebar-open" : ""}`}>
-        <button className="brand-lockup" onClick={() => navigate("Dashboard")} aria-label={`${storeSettings.businessName || "POS"} home`}>
+        <button className="brand-lockup" onClick={() => navigate("Dashboard")} aria-label={`${storeSettings.businessName || "SwiftTill"} home`}>
           {storeSettings.logoUrl
-            ? <Image className="sidebar-logo" src="/logo" alt={storeSettings.businessName || "Business logo"} width={190} height={42} unoptimized />
-            : <><span className="brand-mark" aria-hidden="true"><ShoppingBag size={17} strokeWidth={2} /></span><span className="brand-name">{storeSettings.businessName || "PixoraPOS"}</span></>}
+            ? <Image className="sidebar-logo" src="/logo" alt={storeSettings.businessName || "SwiftTill"} width={190} height={42} unoptimized />
+            : <><span className="brand-mark" aria-hidden="true"><ShoppingBag size={17} strokeWidth={2} /></span><span className="brand-name">{storeSettings.businessName || "SwiftTill"}</span></>}
         </button>
         <nav className="sidebar-nav">{renderNavigation()}</nav>
         <div className="sidebar-bottom">
@@ -2039,7 +2039,7 @@ export default function PosApp({ initialPage }: { initialPage: Page }) {
           </div>}
 
           {page === "Sales" && <div className="sales-page">
-            <SectionTitle eyebrow="POINT OF SALE" title="Make a sale" action={<span className="register-status"><span />Register is ready</span>} />
+            <SectionTitle eyebrow="SWIFTTILL" title="Make a sale" action={<span className="register-status"><span />Register is ready</span>} />
             <div className="pos-layout"><section className="pos-catalog">
               <div className="pos-search-row"><label className="search-field"><Search size={17} /><input placeholder="Search products..." value={productSearch} onChange={(event) => setProductSearch(event.target.value)} /><kbd>⌘ K</kbd></label><button className="button button-outline"><SlidersHorizontal size={15} />Filter</button></div>
               <div className="category-tabs">{categories.map((item) => <button className={category === item ? "category-tab active" : "category-tab"} key={item} onClick={() => setCategory(item)}>{item}</button>)}</div>
